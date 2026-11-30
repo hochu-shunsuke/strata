@@ -5,6 +5,8 @@ import { NOISE_AMP, Terrain, newColumn } from './gen/terrain.ts';
 import { ChunkField, WorkerPool, farMaterial } from './view/chunks.ts';
 import { MORNING, Sky, skyLight } from './render/sky.ts';
 import { Forest } from './render/trees/forest.ts';
+import { Grass } from './render/grass/grass.ts';
+import { topSurface } from './view/ground.ts';
 import { MOON_COLOR } from './render/timeOfDay.ts';
 import { REGION_N, REGION_SIZE, Water, coveredWaterMaterial } from './render/water.ts';
 import { type WeatherKind, WeatherCycle } from './render/weatherCycle.ts';
@@ -94,7 +96,9 @@ function makeScene(mode: Mode) {
   // 木（近くのチャンクが置いた位置に、近くは本物の形・その先は写真の板）
   const forest = new Forest(renderer);
   scene.add(forest.group);
-  return { scene, fields, water, mode, sky, fog, forest };
+  // 足元の草と花（スマホは粗く）
+  const grass = new Grass(scene, matchMedia('(pointer: coarse)').matches);
+  return { scene, fields, water, mode, sky, fog, forest, grass };
 }
 
 const sides = [makeScene(modeA)];
@@ -174,12 +178,16 @@ function updateRegion(): void {
 }
 void REGION_SIZE;
 
+const sunView = new THREE.Vector3();
+let aboveGround = 0;
+
 function frame(now: number) {
   const dt = Math.min(0.1, (now - last) / 1000);
   worst = Math.max(worst, now - last);
   last = now;
   controls.update(dt);
   updateRegion();
+  aboveGround = camera.position.y - topSurface(terrain, camera.position.x, camera.position.z);
   hour = (hour + (dt * 24) / DAY_SECONDS) % 24;
   weather.update(dt, hour);
   if (walkBtn) walkBtn.textContent = controls.walking ? 'FLY' : 'WALK';
@@ -197,6 +205,8 @@ function frame(now: number) {
     const f1 = s.fields[1];
     s.forest.update(camera.position, s.fields[0].version + (f1 ? f1.version * 7919 : 0), s.fields[0].meshes(), f1 && { meshes: f1.meshes(), covered: (x, z) => s.fields[0].coverage.has(x, z) });
     s.forest.setTime(now / 1000, s.sky.sunDirection, skyLight.trans, camera);
+    sunView.copy(s.sky.sunDirection).transformDirection(camera.matrixWorldInverse);
+    s.grass.update(pool, { seed, amp }, renderer, camera, aboveGround, now / 1000, sunView, skyLight.trans);
     s.water.update(camera, now / 1000);
     updateWater(s, tm.elevation);
     renderer.setViewport(i * half, 0, half, h);
