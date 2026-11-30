@@ -10,7 +10,7 @@ export const CHUNK = 64;
 const V = 2; // 面の細かさ（m）
 const N = CHUNK / V; // 32
 const CXZ = 4; // 格子（横）
-const CY = 8; // 格子（縦）
+const CY = 4; // 格子（縦）。8m だと、ノイズの補間の折れ目で崖に横縞の陰影が出た
 
 export type Mode = 'height' | '3d';
 
@@ -100,7 +100,7 @@ function buildHeight(t: Terrain, cx: number, cz: number): ChunkMesh {
     hc[k] = t.surfaceHeight(x0 - 4 + i * CXZ, z0 - 4 + j * CXZ, cols[k]);
   }
   // 2m の点（p = 0..N+2、x = x0 + (p-1)*2）へ補間
-  const P = FN + 3;
+  const P = N + 3;
   const h = new Float32Array(P * P);
   for (let q = 0; q < P; q++)
     for (let p = 0; p < P; p++) {
@@ -110,7 +110,7 @@ function buildHeight(t: Terrain, cx: number, cz: number): ChunkMesh {
       const a = hc[j * 19 + i], b = hc[j * 19 + i + 1], c = hc[(j + 1) * 19 + i], d = hc[(j + 1) * 19 + i + 1];
       h[q * P + p] = (a + (b - a) * u) * (1 - w) + (c + (d - c) * u) * w;
     }
-  const M = FN + 1;
+  const M = N + 1;
   const positions = new Float32Array(M * M * 3);
   const normals = new Float32Array(M * M * 3);
   const colors = new Float32Array(M * M * 3);
@@ -131,10 +131,10 @@ function buildHeight(t: Terrain, cx: number, cz: number): ChunkMesh {
       const col = cols[Math.round((lz + 4) / CXZ) * 19 + Math.round((lx + 4) / CXZ)];
       colorAt(t.seed, x0 + lx, y, z0 + lz, ny, col.t, col.mesa, colors, o);
     }
-  const indices = new Uint32Array(FN * FN * 6);
+  const indices = new Uint32Array(N * N * 6);
   let n = 0;
-  for (let q = 0; q < FN; q++)
-    for (let p = 0; p < FN; p++) {
+  for (let q = 0; q < N; q++)
+    for (let p = 0; p < N; p++) {
       const a = q * M + p, b = a + 1, c = a + M, d = c + 1;
       indices[n++] = a; indices[n++] = c; indices[n++] = b;
       indices[n++] = b; indices[n++] = c; indices[n++] = d;
@@ -147,31 +147,43 @@ function buildHeight(t: Terrain, cx: number, cz: number): ChunkMesh {
 function build3d(t: Terrain, cx: number, cz: number): ChunkMesh {
   const x0 = cx * CHUNK, z0 = cz * CHUNK;
   const cols = corners(t, x0, z0);
-  // 縦の範囲: ノイズは地面を上へ最大 S×1.3、下へ S×0.33 しか動かさない（地面の下は坂が 4 倍）。格子に揃える。
+  // 縦の範囲: ノイズは地面を上へ最大 S×reachUp、下へ S×reachDown しか動かさない（地面の下は坂が 4 倍）。格子に揃える。
+  // 範囲を狭く見積もると、上が切れて平らな塊と穴になる（一度踏んだ）。
   let lo = Infinity, hi = -Infinity;
   for (const c of cols) {
-    lo = Math.min(lo, c.h - 0.4 * c.s - 4);
-    hi = Math.max(hi, c.h + 1.3 * c.s + 4);
+    lo = Math.min(lo, c.h - t.reachDown * c.s - 4);
+    hi = Math.max(hi, c.h + t.reachUp * c.s + 4);
   }
   const ymin = Math.floor(lo / CY) * CY - CY;
   const ymax = Math.ceil(hi / CY) * CY + CY;
   const NYC = (ymax - ymin) / CY + 1;
-  // 粗い格子の密度
+  // 粗い格子では 3D ノイズだけを引く（高さの坂の部分は点ごとに正確に: Terrain.finish）
   const dc = new Float32Array(19 * 19 * NYC);
   for (let j = 0; j < 19; j++)
     for (let i = 0; i < 19; i++) {
-      const col = cols[j * 19 + i];
       const x = x0 - 4 + i * CXZ, z = z0 - 4 + j * CXZ;
-      for (let k = 0; k < NYC; k++) dc[(k * 19 + j) * 19 + i] = t.density(x, ymin + k * CY, z, col);
+      for (let k = 0; k < NYC; k++) dc[(k * 19 + j) * 19 + i] = t.noise3(x, ymin + k * CY, z);
     }
   // 2m の点（p = 0..N+4、x = x0 + (p-2)*2）へ三線形補間
   const P = N + 5;
   const NY = (ymax - ymin) / V + 1;
   const d = new Float32Array(P * P * NY);
   const idx = (p: number, q: number, r: number) => (r * P + q) * P + p;
+  // 2m の点ごとの高さと伸び（角から双線形）
+  const hp = new Float32Array(P * P), sp = new Float32Array(P * P);
+  for (let q = 0; q < P; q++) {
+    const fz = q / 2, j = Math.min(17, Math.floor(fz)), v = fz - j;
+    for (let p = 0; p < P; p++) {
+      const fx = p / 2, i = Math.min(17, Math.floor(fx)), u = fx - i;
+      const a = cols[j * 19 + i], b = cols[j * 19 + i + 1], c = cols[(j + 1) * 19 + i], e = cols[(j + 1) * 19 + i + 1];
+      hp[q * P + p] = (a.h + (b.h - a.h) * u) * (1 - v) + (c.h + (e.h - c.h) * u) * v;
+      sp[q * P + p] = (a.s + (b.s - a.s) * u) * (1 - v) + (c.s + (e.s - c.s) * u) * v;
+    }
+  }
   for (let r = 0; r < NY; r++) {
     const fy = (r * V) / CY;
     const k = Math.min(NYC - 2, Math.floor(fy)), w = fy - k;
+    const y = ymin + r * V;
     for (let q = 0; q < P; q++) {
       const fz = q / 2; // ((q-2)*2 + 4) / 4
       const j = Math.min(17, Math.floor(fz)), v = fz - j;
@@ -184,7 +196,7 @@ function build3d(t: Terrain, cx: number, cz: number): ChunkMesh {
         const c10 = dc[a1] + (dc[a1 + 1] - dc[a1]) * u;
         const c11 = dc[a1 + 19] + (dc[a1 + 20] - dc[a1 + 19]) * u;
         const lower = c00 + (c01 - c00) * v, upper = c10 + (c11 - c10) * v;
-        d[idx(p, q, r)] = squeeze(lower + (upper - lower) * w);
+        d[idx(p, q, r)] = squeeze(t.finish(y, hp[q * P + p], sp[q * P + p], lower + (upper - lower) * w));
       }
     }
   }

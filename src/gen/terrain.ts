@@ -1,4 +1,4 @@
-import { Perlin, fbm2, fbm3 } from './noise.ts';
+import { Perlin, erodedFbm, fbm2, fbm3 } from './noise.ts';
 import { subSeed } from './rng.ts';
 import { type Climate, spline } from './spline.ts';
 
@@ -22,17 +22,22 @@ const RIVER = -5;
 /** 峰の荒さの振れ幅（m）。 */
 const JAG_AMP = 60;
 /** 世界の天井と底（slide）。飛べる高さの上限にもなる。 */
-export const WORLD_TOP = 640;
+export const WORLD_TOP = 2000;
 export const WORLD_BOTTOM = -96;
 const SLIDE = 24;
 /** 3D ノイズの強さの標準。上げるほど張り出しが増える（浮く塊は少し増える）。 */
-export const NOISE_AMP = 1.5;
+export const NOISE_AMP = 1.1;
 
 /** 谷の帯（pv が -1 に近い所）を川へ落とし、それ以外は rest の高さ（base からの差）を通る pv のスプライン。 */
 function valley(base: number, rest: readonly [number, number][]) {
+  // 谷の断面: 川（海面の下）→ 低い岸（海面の少し上）→ 谷の斜面が土台まで上がる。
+  // 川筋を細い溝にすると、平らな土地に掘った溝に見えた。低地の川は広い谷底にあり、岸は低い。
+  // 台地では、同じ断面が「谷底 → 崖 → 台地の上」の峡谷になる。
   return spline('pv', [
     [-1, RIVER, 0],
-    [-0.82, base - 2, 0],
+    [-0.965, -1.5, 0],
+    [-0.94, 1.2, 0],
+    [-0.86, 1.2 + Math.max(0, base - 1.2) * 0.3, 0],
     ...rest.map(([pv, h]) => [pv, base + h, 0] as const),
   ]);
 }
@@ -41,13 +46,13 @@ function valley(base: number, rest: readonly [number, number][]) {
 function inland(base: number, k: number) {
   return spline('e', [
     // 山脈（削られていない）
-    [-1, valley(base, [[-0.4, 30 * k], [0.2, 150 * k], [1, 360 * k]]), 0],
-    [-0.45, valley(base, [[-0.4, 20 * k], [0.3, 90 * k], [1, 170 * k]]), 0],
+    [-1, valley(base, [[-0.6, 25 * k], [-0.2, 110 * k], [0.3, 260 * k], [1, 360 * k]]), 0],
+    [-0.45, valley(base, [[-0.6, 15 * k], [-0.1, 70 * k], [0.4, 140 * k], [1, 170 * k]]), 0],
     // 丘陵
-    [-0.05, valley(base, [[-0.3, 8 * k], [0.5, 50 * k], [1, 65 * k]]), 0],
+    [-0.05, valley(base, [[-0.3, 12 * k], [0.5, 65 * k], [1, 85 * k]]), 0],
     // 台地（谷の帯で一気に川まで落ちる＝峡谷の壁）
-    [0.25, valley(base, [[-0.55, 85 * k], [1, 95 * k]]), 0],
-    [0.4, valley(base, [[-0.55, 85 * k], [1, 95 * k]]), 0],
+    [0.25, valley(base, [[-0.8, 12 * k], [-0.62, 82 * k], [-0.55, 86 * k], [1, 95 * k]]), 0],
+    [0.4, valley(base, [[-0.8, 12 * k], [-0.62, 82 * k], [-0.55, 86 * k], [1, 95 * k]]), 0],
     // 平原
     [0.55, valley(base, [[0, 6 * k], [1, 14 * k]]), 0],
     [1, valley(base, [[0, 2], [1, 4]]), 0],
@@ -59,22 +64,47 @@ const OFFSET = spline('c', [
   [-1, -80, 0],
   [-0.5, -35, 0],
   [-0.22, -8, 0],
-  [-0.12, inland(1.5, 0.25), 0],
-  [0, inland(6, 0.6), 0],
-  [0.3, inland(28, 1), 0],
-  [0.7, inland(55, 1.3), 0],
+  [-0.12, inland(3, 0.3), 0],
+  [0, inland(6, 0.8), 0],
+  [0.3, inland(30, 1.4), 0],
+  [0.7, inland(60, 2), 0],
+  // 奥地のまれな大山脈
+  [1.05, inland(100, 3), 0],
+]);
+
+/**
+ * 侵食の模様の振れ幅（m、一覧の「Minecraft に無いもの」）。山ほど大きく、谷・川筋・台地の上・平原は小さく。
+ * 大きな形（スプライン）はそのまま、その上に 200〜800m の尾根と沢を足す。
+ */
+const DETAIL = spline('c', [
+  [-0.5, 6, 0],
+  [-0.15, 4, 0],
+  [
+    0.05,
+    spline('e', [
+      [-1, spline('pv', [[-1, 6, 0], [-0.6, 60, 0], [0.2, 150, 0], [1, 200, 0]]), 0],
+      [-0.45, spline('pv', [[-1, 5, 0], [-0.6, 40, 0], [1, 90, 0]]), 0],
+      [-0.05, spline('pv', [[-1, 4, 0], [-0.6, 10, 0], [1, 22, 0]]), 0],
+      [0.25, 5, 0],
+      [0.4, 5, 0],
+      [0.55, 3, 0],
+      [1, 2, 0],
+    ]),
+    0,
+  ],
+  [1.05, spline('e', [[-1, 320, 0], [-0.45, 150, 0], [0, 40, 0], [0.25, 5, 0]]), 0],
 ]);
 
 /** 縦の伸び（m）。3D ノイズが地面をどれだけ動かすか。谷は小さく（川筋をきれいに）、山の峰は大きく。 */
 const STRETCH = spline('c', [
   [-0.3, 6, 0],
-  [-0.1, spline('e', [[-1, spline('pv', [[-1, 4, 0], [0, 12, 0], [1, 30, 0]]), 0], [0, 10, 0], [1, 4, 0]]), 0],
+  [-0.1, spline('e', [[-1, spline('pv', [[-1, 2, 0], [-0.85, 4, 0], [0, 12, 0], [1, 30, 0]]), 0], [0, 10, 0], [1, 4, 0]]), 0],
   [
     0.2,
     spline('e', [
-      [-1, spline('pv', [[-1, 6, 0], [0, 40, 0], [1, 90, 0]]), 0],
-      [-0.4, spline('pv', [[-1, 6, 0], [1, 45, 0]]), 0],
-      [0, 18, 0],
+      [-1, spline('pv', [[-1, 2, 0], [-0.85, 6, 0], [0, 40, 0], [1, 90, 0]]), 0],
+      [-0.4, spline('pv', [[-1, 2, 0], [-0.85, 6, 0], [1, 45, 0]]), 0],
+      [0, spline('pv', [[-1, 2, 0], [-0.85, 18, 0]]), 0],
       [0.25, 10, 0],
       [0.4, 10, 0],
       [1, 5, 0],
@@ -108,15 +138,22 @@ export class Terrain {
   private readonly nWarp: Perlin;
   private readonly nJag: Perlin;
   private readonly n3: Perlin;
+  private readonly nErode: Perlin;
   readonly seed: number;
   private readonly cl: Climate = { c: 0, e: 0, w: 0, pv: 0 };
 
   /** 3D ノイズの強さ（比較用に変えられる） */
   readonly amp: number;
 
+  /** 3D ノイズが地面を上へ・下へ動かせる最大（伸び S に掛ける）。fBm は ±1 を越えないので amp で決まる。 */
+  readonly reachUp: number;
+  readonly reachDown: number;
+
   constructor(seed: number, amp = NOISE_AMP) {
     this.seed = seed;
     this.amp = amp;
+    this.reachUp = amp * 1.05;
+    this.reachDown = (amp * 1.05) / 4;
     this.nC = new Perlin(subSeed(seed, 1));
     this.nE = new Perlin(subSeed(seed, 2));
     this.nW = new Perlin(subSeed(seed, 3));
@@ -124,16 +161,19 @@ export class Terrain {
     this.nWarp = new Perlin(subSeed(seed, 5));
     this.nJag = new Perlin(subSeed(seed, 6));
     this.n3 = new Perlin(subSeed(seed, 7));
+    this.nErode = new Perlin(subSeed(seed, 8));
   }
 
   /** 2D の値。座標を少しゆがめて（domain warp）、等高線が丸くならないようにする。 */
   climate(x: number, z: number): Climate {
-    const wx = x + fbm2(this.nWarp, x / 1400, z / 1400, 3) * 260;
-    const wz = z + fbm2(this.nWarp, x / 1400 + 31.7, z / 1400 - 12.9, 3) * 260;
+    const wx = x + fbm2(this.nWarp, x / 2400, z / 2400, 3) * 450;
+    const wz = z + fbm2(this.nWarp, x / 2400 + 31.7, z / 2400 - 12.9, 3) * 450;
     const cl = this.cl;
-    cl.c = fbm2(this.nC, wx / 5200, wz / 5200, 5) * 1.6 + 0.08;
-    cl.e = fbm2(this.nE, wx / 2600, wz / 2600, 4) * 1.7;
-    cl.w = fbm2(this.nW, wx / 2200, wz / 2200, 4) * 1.5;
+    // 大きさ: 大陸 13km・侵食（地方）6km・谷の間隔 3.2km。小さいと、どこも同じように凸凹した（2026-12-01）
+    cl.c = fbm2(this.nC, wx / 13000, wz / 13000, 5) * 1.6 + 0.08;
+    cl.e = fbm2(this.nE, wx / 9000, wz / 9000, 3) * 2.4;
+    // 谷の線を中くらいの揺らぎで曲げる（まっすぐ長い峡谷の壁にしない）
+    cl.w = fbm2(this.nW, wx / 3200, wz / 3200, 3) * 1.5 + fbm2(this.nW, x / 420 + 50.3, z / 420 - 7.1, 3) * 0.05;
     // 峰と谷 = ねじれの折り返し（三角波）。w = 0 の線が谷、|w| = 2/3 が峰。
     cl.pv = 1 - Math.abs(3 * Math.abs(cl.w) - 2);
     return cl;
@@ -148,29 +188,34 @@ export class Terrain {
       const n = fbm2(this.nJag, x / 140, z / 140, 4);
       h += jag * JAG_AMP * (n < 0 ? n * 0.5 : n) * 2;
     }
+    // 侵食の模様（尾根と沢）
+    const det = DETAIL.at(cl);
+    if (det > 0.5) h += det * erodedFbm(this.nErode, x / 900, z / 900, 6);
     out.h = h;
     out.s = Math.max(3, STRETCH.at(cl));
-    out.t = fbm2(this.nT, x / 7000, z / 7000, 3) * 1.4 - Math.max(0, h) / 420;
+    out.t = fbm2(this.nT, x / 15000, z / 15000, 3) * 1.4 - Math.max(0, h) / 420;
     // 台地: 侵食度が 0.25..0.4 のあたり
     const e = cl.e;
     out.mesa = e < 0.15 || e > 0.5 ? 0 : e < 0.25 ? (e - 0.15) / 0.1 : e < 0.4 ? 1 : (0.5 - e) / 0.1;
     return out;
   }
 
-  /** 3D のノイズ（base_3d_noise に当たる。-1..1 くらい）。縦を横より細かくして、崖と棚を作る。 */
+  /**
+   * 3D のノイズ（base_3d_noise に当たる。-1..1 くらい）。縦横を同じ大きさにする
+   * （縦を細かくすると、山が平らな棚の積み重ねになった）。
+   */
   noise3(x: number, y: number, z: number): number {
-    return fbm3(this.n3, x / 90, y / 40, z / 90, 3) * this.amp;
+    return fbm3(this.n3, x / 60, y / 60, z / 60, 3) * this.amp;
   }
 
-  /** 地面の上下を分けない部分（sloped_cheese）。 */
-  sloped(x: number, y: number, z: number, col: Column): number {
-    const a = (col.h - y) / col.s; // factor × depth
-    return (a < 0 ? a : 4 * a) + this.noise3(x, y, z); // 4 × quarter_negative(a)
-  }
-
-  /** 密度（正 = 岩）。粗い格子の点で呼ぶ。squeeze は補間の後（finish）。 */
-  density(x: number, y: number, z: number, col: Column): number {
-    let d = this.sloped(x, y, z, col);
+  /**
+   * 密度のうち、ノイズでない部分と仕上げ: 4 × quarter_negative(factor × depth) ＋ ノイズ → 上下の端の slide。
+   * 地面の所で傾きが折れる（下は 4 倍）ので、粗い格子で補間すると折れ目がぼけて、斜面に規則的な段ができた。
+   * チャンクでは、この部分だけを点ごとに正確に計算し、ノイズだけを補間する。
+   */
+  finish(y: number, h: number, s: number, noise: number): number {
+    const a = (h - y) / s;
+    let d = (a < 0 ? a : 4 * a) + noise;
     // 上下の端の slide: 天井へ近づくほど空気に、底へ近づくほど岩に寄せる
     if (y > WORLD_TOP - SLIDE) {
       const k = Math.min(1, (y - (WORLD_TOP - SLIDE)) / SLIDE);
@@ -182,15 +227,20 @@ export class Terrain {
     return d;
   }
 
+  /** 密度（正 = 岩）。 */
+  density(x: number, y: number, z: number, col: Column): number {
+    return this.finish(y, col.h, col.s, this.noise3(x, y, z));
+  }
+
   /**
    * 地表の高さ（一番上の岩、一覧 A10）。式から上の限りを見積もり（ノイズは最大でも伸び S × 1.3 しか持ち上げない）、
    * 4m ずつ下りて岩に当たったら、間を 4 回二分して詰める。高さマップ版・地面に立つ・遠景に使う。
    */
   surfaceHeight(x: number, z: number, col: Column): number {
-    let y = Math.min(WORLD_TOP, col.h + col.s * 1.3 + 4);
+    let y = Math.min(WORLD_TOP, col.h + col.s * this.reachUp + 4);
     let prev = this.density(x, y, z, col);
     if (prev > 0) return y;
-    const floor = col.h - col.s * 0.4 - 8;
+    const floor = col.h - col.s * this.reachDown - 8;
     while (y > floor) {
       const y2 = y - 4;
       const d = this.density(x, y2, z, col);

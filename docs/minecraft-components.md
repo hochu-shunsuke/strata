@@ -64,6 +64,8 @@ offset・factor・jaggedness = スプライン（大陸度 → 侵食度 → 峰
 
 ## Minecraft に無いもの（strata で別に要る）
 
+- **侵食の模様:** 点ごとに計算できる「傾きで細部を弱める fBm」（Inigo Quilez の方法）を、だいたいの高さに足す。山ほど強く、谷・台地の上・平原は弱く。リアル寄りに要る（#25、2026-12-01）
+
 - **遠景:** Minecraft の見える距離は数百 m。strata は数 km 先の山を見せたい。近くは 3D、遠くは A10 の地表の高さで描く（Minecraft の mod「Distant Horizons」と同じ考え方）
 - **なめらかな面:** ブロックではなく、surface nets で面にする
 - **光・空・影・質感:** island-maker から（issue #7）

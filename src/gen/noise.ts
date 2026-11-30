@@ -5,7 +5,7 @@ import { mulberry32 } from './rng.ts';
  * 出力はおおよそ -1..1。
  */
 export class Perlin {
-  private readonly p = new Uint8Array(512);
+  readonly p = new Uint8Array(512);
 
   constructor(seed: number) {
     const r = mulberry32(seed);
@@ -95,4 +95,62 @@ export function fbm3(n: Perlin, x: number, y: number, z: number, octaves: number
     f *= 2;
   }
   return sum / norm;
+}
+
+/** 値と傾き（ノイズ空間での偏微分）。 */
+export interface Noised {
+  v: number;
+  dx: number;
+  dy: number;
+}
+
+const G2X = [1, -1, 1, -1, 1, -1, 0, 0];
+const G2Y = [1, 1, -1, -1, 0, 0, 1, -1];
+
+/** 傾きつきの 2D 勾配ノイズ（noise2 と同じ値）。侵食の模様に使う。四則演算と floor だけ。 */
+export function noised2(n: Perlin, x: number, y: number, out: Noised): Noised {
+  const p = n.p;
+  const fx = Math.floor(x), fy = Math.floor(y);
+  const X = fx & 255, Y = fy & 255;
+  const tx = x - fx, ty = y - fy;
+  const u = tx * tx * tx * (tx * (tx * 6 - 15) + 10);
+  const v = ty * ty * ty * (ty * (ty * 6 - 15) + 10);
+  const du = 30 * tx * tx * (tx * (tx - 2) + 1);
+  const dv = 30 * ty * ty * (ty * (ty - 2) + 1);
+  const ha = p[p[X] + Y] & 7, hb = p[p[X + 1] + Y] & 7, hc = p[p[X] + Y + 1] & 7, hd = p[p[X + 1] + Y + 1] & 7;
+  const gax = G2X[ha], gay = G2Y[ha], gbx = G2X[hb], gby = G2Y[hb];
+  const gcx = G2X[hc], gcy = G2Y[hc], gdx = G2X[hd], gdy = G2Y[hd];
+  const va = gax * tx + gay * ty;
+  const vb = gbx * (tx - 1) + gby * ty;
+  const vc = gcx * tx + gcy * (ty - 1);
+  const vd = gdx * (tx - 1) + gdy * (ty - 1);
+  const k = va - vb - vc + vd;
+  out.v = (va + u * (vb - va) + v * (vc - va) + u * v * k) * 1.4;
+  out.dx = (gax + u * (gbx - gax) + v * (gcx - gax) + u * v * (gax - gbx - gcx + gdx) + du * (vb - va + v * k)) * 1.4;
+  out.dy = (gay + u * (gby - gay) + v * (gcy - gay) + u * v * (gay - gby - gcy + gdy) + dv * (vc - va + u * k)) * 1.4;
+  return out;
+}
+
+const tmpN: Noised = { v: 0, dx: 0, dy: 0 };
+
+/**
+ * 侵食の模様（Inigo Quilez の「傾きで細部を弱める fBm」）。オクターブごとに、それまでの傾きが大きい所ほど
+ * 細かい起伏を弱める。急な斜面はなめらかに、尾根と谷はくっきりして、削られた山の形になる。点ごとに計算できる。
+ * オクターブの間は 37° 回して重ねる（格子の向きを揃えない）。出力はおおよそ -1..1。
+ */
+export function erodedFbm(n: Perlin, x: number, y: number, octaves: number): number {
+  let a = 0, b = 1, norm = 0, dx = 0, dy = 0;
+  let px = x, py = y;
+  for (let i = 0; i < octaves; i++) {
+    const r = noised2(n, px + i * 17.31, py - i * 9.73, tmpN);
+    dx += r.dx;
+    dy += r.dy;
+    a += (b * r.v) / (1 + dx * dx + dy * dy);
+    norm += b;
+    b *= 0.5;
+    const qx = 0.8 * px - 0.6 * py, qy = 0.6 * px + 0.8 * py;
+    px = qx * 2;
+    py = qy * 2;
+  }
+  return (a / norm) * 1.6;
 }
