@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>strata — prototype</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #9fc3df; font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; color: #fff; }
+  canvas { display: block; touch-action: none; }
+  .hud { position: fixed; top: 8px; padding: 6px 9px; background: rgba(10,20,30,.55); border-radius: 6px; white-space: pre; pointer-events: none; }
+  #hudA { left: 8px; } #hudB { right: 8px; text-align: right; }
+  #fps { position: fixed; bottom: 8px; left: 50%; transform: translateX(-50%); }
+  #divider { position: fixed; top: 0; bottom: 0; left: 50%; width: 2px; background: rgba(255,255,255,.7); pointer-events: none; }
+  #help { position: fixed; bottom: 8px; left: 8px; opacity: .85; }
+  #auto { position: fixed; bottom: 8px; right: 8px; pointer-events: auto; background: rgba(10,20,30,.7); color: #fff; border: 1px solid #fff8; border-radius: 6px; padding: 6px 10px; font: inherit; }
+</style>
+</head>
+<body>
+<div id="divider"></div>
+<div id="hudA" class="hud"></div>
+<div id="hudB" class="hud"></div>
+<div id="fps" class="hud"></div>
+<div id="help" class="hud">drag: look · WASD: move · Space/C: up/down · Shift: fast</div>
+<button id="auto">AUTO</button>
+<script type="module" src="/src/main.ts"></script>
+</body>
+</html>
