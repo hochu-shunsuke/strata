@@ -2,7 +2,7 @@
  * 生成が決まった結果を返すか（docs/traps.md「決定性」）。固定シードのチャンクの指紋を比べる。
  * 地形の式を意図して変えたときは、画面で確かめてから EXPECT を更新する。
  */
-import { buildChunk } from '../src/gen/chunk.ts';
+import { buildChunk, buildFar } from '../src/gen/chunk.ts';
 import { Terrain } from '../src/gen/terrain.ts';
 
 function fnv(arr: Float32Array | Uint32Array): string {
@@ -19,6 +19,10 @@ for (const mode of ['height', '3d'] as const)
     const m = buildChunk(t, mode, cx, cz);
     out.push(`${mode} ${cx},${cz} ${fnv(m.positions)} ${fnv(m.indices)}`);
   }
+for (const [lv, tx, tz] of [[1, 2, -1], [2, -1, 0]]) {
+  const m = buildFar(t, lv, tx, tz);
+  out.push(`far${lv} ${tx},${tz} ${fnv(m.positions)} ${fnv(m.indices)}`);
+}
 // 2 回作って同じか
 const again = new Terrain(12345);
 for (const mode of ['height', '3d'] as const) {

@@ -1,10 +1,10 @@
 import * as THREE from 'three';
-import { CHUNK, type Mode } from '../gen/chunk.ts';
+import { CHUNK, type Mode, farTileSize } from '../gen/chunk.ts';
 import type { Job } from '../gen/worker.ts';
 
 /**
- * チャンクを近い所から作って並べ、遠くなったら捨てる。生成時間を測る。
- * 裏の糸（Worker）の束は左右の比較で共有する。
+ * チャンク・遠景のタイルを近い所から作って並べ、遠くなったら捨てる。生成時間を測る。
+ * 裏の糸（Worker）の束は全部の段で共有する。
  */
 interface Reply {
   id: number;
@@ -18,7 +18,7 @@ interface Reply {
 export class WorkerPool {
   private readonly workers: Worker[] = [];
   private readonly idle: Worker[] = [];
-  private readonly queue: { job: Job; done: (r: Reply) => void }[] = [];
+  private readonly queue: { job: Job; done: (r: Reply) => void; pri: number }[] = [];
   private readonly pending = new Map<number, (r: Reply) => void>();
   private nextId = 1;
 
@@ -41,12 +41,14 @@ export class WorkerPool {
     return this.workers.length - this.idle.length + this.queue.length;
   }
 
-  submit(job: Omit<Job, 'id'>, done: (r: Reply) => void): void {
-    this.queue.push({ job: { ...job, id: this.nextId++ }, done });
+  /** pri が小さいほど先に作る（近くのチャンク > 近い遠景 > 遠い遠景）。 */
+  submit(job: Omit<Job, 'id'>, pri: number, done: (r: Reply) => void): void {
+    this.queue.push({ job: { ...job, id: this.nextId++ }, done, pri });
+    this.queue.sort((a, b) => a.pri - b.pri);
     this.pump();
   }
 
-  /** 待ちの列を空にする（遠くへ飛んだとき、古い依頼を捨てる）。 */
+  /** 待ちの列から要らなくなった依頼を捨てる（遠くへ飛んだとき）。 */
   clearQueue(filter: (j: Job) => boolean): void {
     for (let i = this.queue.length - 1; i >= 0; i--) if (filter(this.queue[i].job)) this.queue.splice(i, 1);
   }
@@ -61,32 +63,65 @@ export class WorkerPool {
   }
 }
 
+/** 段ごとの「できているタイル」の地図（タイル番号を 64 で折り返す）。粗い段は、細かい段のできている所を描かない。 */
+export class Coverage {
+  readonly data = new Uint8Array(64 * 64);
+  readonly texture = new THREE.DataTexture(this.data, 64, 64, THREE.RedFormat, THREE.UnsignedByteType);
+  readonly tileSize: number;
+
+  constructor(tileSize: number) {
+    this.tileSize = tileSize;
+    this.texture.magFilter = THREE.NearestFilter;
+    this.texture.minFilter = THREE.NearestFilter;
+    this.texture.wrapS = THREE.RepeatWrapping;
+    this.texture.wrapT = THREE.RepeatWrapping;
+  }
+
+  set(tx: number, tz: number, on: boolean): void {
+    this.data[(((tz % 64) + 64) % 64) * 64 + (((tx % 64) + 64) % 64)] = on ? 255 : 0;
+    this.texture.needsUpdate = true;
+  }
+}
+
+export interface FieldOptions {
+  seed: number;
+  amp: number;
+  mode: Mode | 'far';
+  level: number;
+  /** 半径（m） */
+  radius: number;
+  /** 内側の半径（m）。これより内のタイルは作らない（細かい段に任せる） */
+  inner: number;
+  material: THREE.Material;
+  /** 先に作る順（小さいほど先） */
+  priority: number;
+}
+
 export class ChunkField {
   readonly group = new THREE.Group();
-  private readonly chunks = new Map<string, THREE.Mesh | 'pending'>();
-  private readonly material: THREE.Material;
+  private readonly tiles = new Map<string, THREE.Mesh | 'pending'>();
   readonly times: number[] = [];
   tris = 0;
-  /** 視界の全部ができるまでの時間（最初の 1 回） */
-  firstFullMs = 0;
-  private readonly start = performance.now();
+  readonly coverage: Coverage;
   private readonly pool: WorkerPool;
-  private readonly seed: number;
-  private readonly amp: number;
-  readonly mode: Mode;
-  private readonly radius: number;
+  readonly o: FieldOptions;
+  readonly size: number;
 
-  constructor(pool: WorkerPool, seed: number, amp: number, mode: Mode, radius: number, material: THREE.Material) {
+  constructor(pool: WorkerPool, o: FieldOptions) {
     this.pool = pool;
-    this.seed = seed;
-    this.amp = amp;
-    this.mode = mode;
-    this.radius = radius;
-    this.material = material;
+    this.o = o;
+    this.size = o.mode === 'far' ? farTileSize(o.level) : CHUNK;
+    this.coverage = new Coverage(this.size);
   }
 
   get count(): number {
-    return this.chunks.size;
+    return this.tiles.size;
+  }
+
+  get pending(): number {
+    let n = 0;
+    for (const v of this.tiles.values()) if (v === 'pending') n++;
+    return n;
   }
 
   get avgMs(): number {
@@ -95,37 +130,42 @@ export class ChunkField {
   }
 
   update(cam: THREE.Vector3): void {
-    const ccx = Math.floor(cam.x / CHUNK), ccz = Math.floor(cam.z / CHUNK);
-    const R = this.radius;
+    const S = this.size;
+    const R = Math.ceil(this.o.radius / S);
+    const ccx = Math.floor(cam.x / S), ccz = Math.floor(cam.z / S);
     const want = new Set<string>();
     const order: [number, number, number][] = [];
     for (let dz = -R; dz <= R; dz++)
       for (let dx = -R; dx <= R; dx++) {
-        const d2 = dx * dx + dz * dz;
-        if (d2 > R * R) continue;
         const cx = ccx + dx, cz = ccz + dz;
+        // タイルのカメラに一番近い点・遠い点の距離
+        const nx = Math.max(cx * S, Math.min(cam.x, (cx + 1) * S)) - cam.x, nz = Math.max(cz * S, Math.min(cam.z, (cz + 1) * S)) - cam.z;
+        const near = Math.sqrt(nx * nx + nz * nz);
+        const fx = Math.max(Math.abs(cx * S - cam.x), Math.abs((cx + 1) * S - cam.x)), fz = Math.max(Math.abs(cz * S - cam.z), Math.abs((cz + 1) * S - cam.z));
+        const far = Math.sqrt(fx * fx + fz * fz);
+        if (near > this.o.radius || far < this.o.inner) continue;
         want.add(`${cx},${cz}`);
-        if (!this.chunks.has(`${cx},${cz}`)) order.push([d2, cx, cz]);
+        if (!this.tiles.has(`${cx},${cz}`)) order.push([near, cx, cz]);
       }
-    // 遠くなったものを捨てる
-    for (const [k, m] of this.chunks) {
+    for (const [k, m] of this.tiles) {
       if (want.has(k)) continue;
       if (m !== 'pending') {
         this.group.remove(m);
         m.geometry.dispose();
         this.tris -= m.userData.tris;
+        const [cx, cz] = k.split(',').map(Number);
+        this.coverage.set(cx, cz, false);
       }
-      this.chunks.delete(k);
+      this.tiles.delete(k);
     }
-    this.pool.clearQueue((j) => j.mode === this.mode && j.seed === this.seed && j.amp === this.amp && !want.has(`${j.cx},${j.cz}`));
-    if (!this.firstFullMs && order.length === 0 && ![...this.chunks.values()].includes('pending')) this.firstFullMs = performance.now() - this.start;
+    const o = this.o;
+    this.pool.clearQueue((j) => j.mode === o.mode && j.level === o.level && j.seed === o.seed && j.amp === o.amp && !want.has(`${j.cx},${j.cz}`));
     order.sort((a, b) => a[0] - b[0]);
-    // 一度に積みすぎない（近い所から順に）
-    for (const [, cx, cz] of order.slice(0, 64)) {
+    for (const [near, cx, cz] of order.slice(0, 64)) {
       const key = `${cx},${cz}`;
-      this.chunks.set(key, 'pending');
-      this.pool.submit({ seed: this.seed, amp: this.amp, mode: this.mode, cx, cz }, (r) => {
-        if (this.chunks.get(key) !== 'pending') return;
+      this.tiles.set(key, 'pending');
+      this.pool.submit({ seed: o.seed, amp: o.amp, mode: o.mode, level: o.level, cx, cz }, o.priority * 100000 + near, (r) => {
+        if (this.tiles.get(key) !== 'pending') return;
         this.times.push(r.ms);
         if (this.times.length > 200) this.times.shift();
         const g = new THREE.BufferGeometry();
@@ -134,15 +174,40 @@ export class ChunkField {
         g.setAttribute('color', new THREE.BufferAttribute(r.colors, 3));
         g.setIndex(new THREE.BufferAttribute(r.indices, 1));
         g.computeBoundingSphere();
-        const m = new THREE.Mesh(g, this.material);
-        m.position.set(cx * CHUNK, 0, cz * CHUNK);
+        const m = new THREE.Mesh(g, o.material);
+        m.position.set(cx * S, 0, cz * S);
         m.userData.tris = r.indices.length / 3;
         m.matrixAutoUpdate = false;
         m.updateMatrix();
         this.tris += m.userData.tris;
         this.group.add(m);
-        this.chunks.set(key, m);
+        this.tiles.set(key, m);
+        this.coverage.set(cx, cz, true);
       });
     }
   }
+}
+
+/**
+ * 遠景の材質: 一段細かい段のできているタイルの上では描かない（重なってチラつかないように）。
+ * 細かい段がまだ無い所は粗い段が見えるので、地面に穴は空かない。
+ */
+export function farMaterial(finer: Coverage): THREE.MeshLambertMaterial {
+  const m = new THREE.MeshLambertMaterial({ vertexColors: true });
+  m.onBeforeCompile = (sh) => {
+    sh.uniforms.uCover = { value: finer.texture };
+    sh.uniforms.uCoverSize = { value: finer.tileSize };
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec2 vWorldXZ;')
+      .replace('#include <worldpos_vertex>', '#include <worldpos_vertex>\nvWorldXZ = (modelMatrix * vec4(transformed, 1.0)).xz;');
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying vec2 vWorldXZ;\nuniform sampler2D uCover;\nuniform float uCoverSize;')
+      .replace(
+        'void main() {',
+        // タイル番号を 64 で折り返して地図を引く（番号は小さい値に保つ: スマホの mediump でも崩れないように）
+        'void main() {\n  vec2 tile = floor(vWorldXZ / uCoverSize);\n  vec2 cuv = (mod(tile, 64.0) + 0.5) / 64.0;\n  if (texture2D(uCover, cuv).r > 0.5) discard;',
+      );
+  };
+  m.customProgramCacheKey = () => `far-${finer.tileSize}`;
+  return m;
 }

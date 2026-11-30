@@ -32,6 +32,63 @@ export function buildChunk(t: Terrain, mode: Mode, cx: number, cz: number): Chun
   return mode === 'height' ? buildHeight(t, cx, cz) : build3d(t, cx, cz);
 }
 
+/** 遠景の段 level（1, 2, …）のタイルの大きさ（m）。1 段で 4 倍。 */
+export const farTileSize = (level: number) => CHUNK * 4 ** level;
+
+/**
+ * 遠景のタイル（一覧 A10・G2）: 地表の高さだけを粗い升目で引いた面。張り出しは描かない。
+ * 1 枚 16×16 の四角（level 1: 256m 四方・16m おき、level 2: 1024m 四方・64m おき）。
+ * 升目の幅は、画面の上でだいたい同じ細かさになるよう距離に合わせた（近くの 3D は 2m）。
+ */
+const FN = 16;
+export function buildFar(t: Terrain, level: number, tx: number, tz: number): ChunkMesh {
+  const size = farTileSize(level);
+  const step = size / FN;
+  const x0 = tx * size, z0 = tz * size;
+  const P = FN + 3; // 法線のため 1 つ外側まで（p = 0..N+2、x = x0 + (p-1)*step）
+  const h = new Float32Array(P * P);
+  const tt = new Float32Array(P * P), mm = new Float32Array(P * P);
+  const col = newColumn();
+  for (let q = 0; q < P; q++)
+    for (let p = 0; p < P; p++) {
+      const x = x0 + (p - 1) * step, z = z0 + (q - 1) * step;
+      t.column(x, z, col);
+      h[q * P + p] = t.surfaceHeight(x, z, col);
+      tt[q * P + p] = col.t;
+      mm[q * P + p] = col.mesa;
+    }
+  const M = FN + 1;
+  const positions = new Float32Array(M * M * 3);
+  const normals = new Float32Array(M * M * 3);
+  const colors = new Float32Array(M * M * 3);
+  for (let q = 1; q <= M; q++)
+    for (let p = 1; p <= M; p++) {
+      const o = ((q - 1) * M + (p - 1)) * 3;
+      const k = q * P + p;
+      const y = h[k];
+      const lx = (p - 1) * step, lz = (q - 1) * step;
+      positions[o] = lx;
+      positions[o + 1] = y;
+      positions[o + 2] = lz;
+      let nx = h[k - 1] - h[k + 1], nz = h[k - P] - h[k + P], ny = 2 * step;
+      const len = Math.sqrt(nx * nx + ny * ny + nz * nz);
+      nx /= len; ny /= len; nz /= len;
+      normals[o] = nx;
+      normals[o + 1] = ny;
+      normals[o + 2] = nz;
+      colorAt(t.seed, x0 + lx, y, z0 + lz, ny, tt[k], mm[k], colors, o);
+    }
+  const indices = new Uint32Array(FN * FN * 6);
+  let n = 0;
+  for (let q = 0; q < FN; q++)
+    for (let p = 0; p < FN; p++) {
+      const a = q * M + p, b = a + 1, c = a + M, d = c + 1;
+      indices[n++] = a; indices[n++] = c; indices[n++] = b;
+      indices[n++] = b; indices[n++] = c; indices[n++] = d;
+    }
+  return { positions, normals, colors, indices };
+}
+
 // ---------- 高さマップ ----------
 
 function buildHeight(t: Terrain, cx: number, cz: number): ChunkMesh {
@@ -43,7 +100,7 @@ function buildHeight(t: Terrain, cx: number, cz: number): ChunkMesh {
     hc[k] = t.surfaceHeight(x0 - 4 + i * CXZ, z0 - 4 + j * CXZ, cols[k]);
   }
   // 2m の点（p = 0..N+2、x = x0 + (p-1)*2）へ補間
-  const P = N + 3;
+  const P = FN + 3;
   const h = new Float32Array(P * P);
   for (let q = 0; q < P; q++)
     for (let p = 0; p < P; p++) {
@@ -53,7 +110,7 @@ function buildHeight(t: Terrain, cx: number, cz: number): ChunkMesh {
       const a = hc[j * 19 + i], b = hc[j * 19 + i + 1], c = hc[(j + 1) * 19 + i], d = hc[(j + 1) * 19 + i + 1];
       h[q * P + p] = (a + (b - a) * u) * (1 - w) + (c + (d - c) * u) * w;
     }
-  const M = N + 1;
+  const M = FN + 1;
   const positions = new Float32Array(M * M * 3);
   const normals = new Float32Array(M * M * 3);
   const colors = new Float32Array(M * M * 3);
@@ -74,10 +131,10 @@ function buildHeight(t: Terrain, cx: number, cz: number): ChunkMesh {
       const col = cols[Math.round((lz + 4) / CXZ) * 19 + Math.round((lx + 4) / CXZ)];
       colorAt(t.seed, x0 + lx, y, z0 + lz, ny, col.t, col.mesa, colors, o);
     }
-  const indices = new Uint32Array(N * N * 6);
+  const indices = new Uint32Array(FN * FN * 6);
   let n = 0;
-  for (let q = 0; q < N; q++)
-    for (let p = 0; p < N; p++) {
+  for (let q = 0; q < FN; q++)
+    for (let p = 0; p < FN; p++) {
       const a = q * M + p, b = a + 1, c = a + M, d = c + 1;
       indices[n++] = a; indices[n++] = c; indices[n++] = b;
       indices[n++] = b; indices[n++] = c; indices[n++] = d;
