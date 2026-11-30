@@ -11,6 +11,8 @@ export interface Reply {
   ms: number;
   /** 高さの地図（mode: 'region'） */
   heights?: Float32Array;
+  /** 草の地図（mode: 'grass'） */
+  grass?: { cover: Float32Array; albedo: Float32Array; heights: Float32Array };
   positions: Float32Array;
   normals: Float32Array;
   colors: Float32Array;
