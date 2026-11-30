@@ -1,4 +1,5 @@
-import { colorAt } from './color.ts';
+import { type ClimateAt, colorAt } from './color.ts';
+import type { Noised3 } from './noise.ts';
 import { type Column, type Terrain, newColumn, squeeze } from './terrain.ts';
 
 /**
@@ -28,6 +29,36 @@ function corners(t: Terrain, x0: number, z0: number): Column[] {
   return cols;
 }
 
+/** 角（x0-4 から 4m おき）の column から、チャンク内の点 (lx, lz) の気候を双線形で。バイオームの境を升目に揃えない。 */
+function climateAt(cols: Column[], lx: number, lz: number, out: ClimateAt): ClimateAt {
+  const fx = Math.min(17.999, Math.max(0, (lx + 4) / CXZ)), fz = Math.min(17.999, Math.max(0, (lz + 4) / CXZ));
+  const i = Math.floor(fx), j = Math.floor(fz), u = fx - i, v = fz - j;
+  const a = cols[j * 19 + i], b = cols[j * 19 + i + 1], c = cols[(j + 1) * 19 + i], d = cols[(j + 1) * 19 + i + 1];
+  const w00 = (1 - u) * (1 - v), w10 = u * (1 - v), w01 = (1 - u) * v, w11 = u * v;
+  out.t = a.t * w00 + b.t * w10 + c.t * w01 + d.t * w11;
+  out.hum = a.hum * w00 + b.hum * w10 + c.hum * w01 + d.hum * w11;
+  out.c = a.c * w00 + b.c * w10 + c.c * w01 + d.c * w11;
+  out.e = a.e * w00 + b.e * w10 + c.e * w01 + d.e * w11;
+  return out;
+}
+const clTmp: ClimateAt = { t: 0, hum: 0, c: 0, e: 0 };
+const ng: Noised3 = { v: 0, dx: 0, dy: 0, dz: 0 };
+const hsOut = { h: 0, s: 1, hx: 0, hz: 0, sx: 0, sz: 0 };
+/** 角の column から、点 (lx, lz) の高さ h・伸び s と、その傾き（双線形）。 */
+function hsAt(cols: Column[], lx: number, lz: number) {
+  const fx = Math.min(17.999, Math.max(0, (lx + 4) / CXZ)), fz = Math.min(17.999, Math.max(0, (lz + 4) / CXZ));
+  const i = Math.floor(fx), j = Math.floor(fz), u = fx - i, v = fz - j;
+  const a = cols[j * 19 + i], b = cols[j * 19 + i + 1], c = cols[(j + 1) * 19 + i], d = cols[(j + 1) * 19 + i + 1];
+  const o = hsOut;
+  o.h = (a.h + (b.h - a.h) * u) * (1 - v) + (c.h + (d.h - c.h) * u) * v;
+  o.s = (a.s + (b.s - a.s) * u) * (1 - v) + (c.s + (d.s - c.s) * u) * v;
+  o.hx = ((b.h - a.h) * (1 - v) + (d.h - c.h) * v) / CXZ;
+  o.hz = ((c.h - a.h) * (1 - u) + (d.h - b.h) * u) / CXZ;
+  o.sx = ((b.s - a.s) * (1 - v) + (d.s - c.s) * v) / CXZ;
+  o.sz = ((c.s - a.s) * (1 - u) + (d.s - b.s) * u) / CXZ;
+  return o;
+}
+
 export function buildChunk(t: Terrain, mode: Mode, cx: number, cz: number): ChunkMesh {
   return mode === 'height' ? buildHeight(t, cx, cz) : build3d(t, cx, cz);
 }
@@ -47,15 +78,14 @@ export function buildFar(t: Terrain, level: number, tx: number, tz: number): Chu
   const x0 = tx * size, z0 = tz * size;
   const P = FN + 3; // 法線のため 1 つ外側まで（p = 0..N+2、x = x0 + (p-1)*step）
   const h = new Float32Array(P * P);
-  const tt = new Float32Array(P * P), mm = new Float32Array(P * P);
+  const clim: ClimateAt[] = [];
   const col = newColumn();
   for (let q = 0; q < P; q++)
     for (let p = 0; p < P; p++) {
       const x = x0 + (p - 1) * step, z = z0 + (q - 1) * step;
       t.column(x, z, col);
       h[q * P + p] = t.surfaceHeight(x, z, col);
-      tt[q * P + p] = col.t;
-      mm[q * P + p] = col.mesa;
+      clim[q * P + p] = { t: col.t, hum: col.hum, c: col.c, e: col.e };
     }
   const M = FN + 1;
   const positions = new Float32Array(M * M * 3);
@@ -76,7 +106,7 @@ export function buildFar(t: Terrain, level: number, tx: number, tz: number): Chu
       normals[o] = nx;
       normals[o + 1] = ny;
       normals[o + 2] = nz;
-      colorAt(t.seed, x0 + lx, y, z0 + lz, ny, tt[k], mm[k], colors, o);
+      colorAt(t.seed, x0 + lx, y, z0 + lz, ny, clim[k], colors, o);
     }
   const indices = new Uint32Array(FN * FN * 6);
   let n = 0;
@@ -128,8 +158,7 @@ function buildHeight(t: Terrain, cx: number, cz: number): ChunkMesh {
       normals[o] = nx;
       normals[o + 1] = ny;
       normals[o + 2] = nz;
-      const col = cols[Math.round((lz + 4) / CXZ) * 19 + Math.round((lx + 4) / CXZ)];
-      colorAt(t.seed, x0 + lx, y, z0 + lz, ny, col.t, col.mesa, colors, o);
+      colorAt(t.seed, x0 + lx, y, z0 + lz, ny, climateAt(cols, lx, lz, clTmp), colors, o);
     }
   const indices = new Uint32Array(N * N * 6);
   let n = 0;
@@ -208,14 +237,7 @@ function build3d(t: Terrain, cx: number, cz: number): ChunkMesh {
   const EDGES = [[0, 1], [2, 3], [4, 5], [6, 7], [0, 2], [1, 3], [4, 6], [5, 7], [0, 4], [1, 5], [2, 6], [3, 7]];
   const cd = new Float32Array(8);
   const tmp = new Float32Array(3);
-  const grad = (p: number, q: number, r: number, g: number[]) => {
-    const pp = Math.min(P - 1, p + 1), pm = Math.max(0, p - 1);
-    const qp = Math.min(P - 1, q + 1), qm = Math.max(0, q - 1);
-    const rp = Math.min(NY - 1, r + 1), rm = Math.max(0, r - 1);
-    g[0] += (d[idx(pp, q, r)] - d[idx(pm, q, r)]) / (pp - pm);
-    g[1] += (d[idx(p, q, rp)] - d[idx(p, q, rm)]) / (rp - rm);
-    g[2] += (d[idx(p, qp, r)] - d[idx(p, qm, r)]) / (qp - qm);
-  };
+
   for (let k = 0; k < NY - 1; k++)
     for (let j = 1; j <= N + 1; j++)
       for (let i = 1; i <= N + 1; i++) {
@@ -237,18 +259,21 @@ function build3d(t: Terrain, cx: number, cz: number): ChunkMesh {
           cnt++;
         }
         const fx = i + sx / cnt, fz = j + sz / cnt, fy = k + sy / cnt;
-        const g = [0, 0, 0];
-        for (let c = 0; c < 8; c++) grad(i + (c & 1), j + ((c >> 1) & 1), k + (c >> 2), g);
-        // 法線は岩から空気へ（密度が下がる向き）
-        let nx = -g[0], ny = -g[1], nz = -g[2];
+        const lx = (fx - 2) * V, ly = ymin + fy * V, lz = (fz - 2) * V;
+        // 法線は岩から空気へ（密度が下がる向き）。格子の補間した密度の差で求めると、4m の周期で向きが揺れ、
+        // 雪と岩の境が点々の模様になった。3D ノイズの傾きは正確に、高さの坂の傾きは角の値から求める。
+        const hs = hsAt(cols, lx, lz);
+        const a = (hs.h - ly) / hs.s;
+        const kk = a < 0 ? 1 : 4;
+        t.noise3Grad(x0 + lx, ly, z0 + lz, ng);
+        const gax = (hs.hx - a * hs.sx) / hs.s, gaz = (hs.hz - a * hs.sz) / hs.s, gay = -1 / hs.s;
+        let nx = -(kk * gax + ng.dx), ny = -(kk * gay + ng.dy), nz = -(kk * gaz + ng.dz);
         const len = Math.sqrt(nx * nx + ny * ny + nz * nz) || 1;
         nx /= len; ny /= len; nz /= len;
-        const lx = (fx - 2) * V, ly = ymin + fy * V, lz = (fz - 2) * V;
         vid[cid(i, j, k)] = pos.length / 3;
         pos.push(lx, ly, lz);
         nor.push(nx, ny, nz);
-        const col = cols[Math.min(18, Math.max(0, Math.round((lz + 4) / CXZ))) * 19 + Math.min(18, Math.max(0, Math.round((lx + 4) / CXZ)))];
-        colorAt(t.seed, x0 + lx, ly, z0 + lz, ny, col.t, col.mesa, tmp, 0);
+        colorAt(t.seed, x0 + lx, ly, z0 + lz, ny, climateAt(cols, lx, lz, clTmp), tmp, 0);
         colArr.push(tmp[0], tmp[1], tmp[2]);
       }
   // 四角形: このチャンクが持つ点（p, q が 2..N+1）から出る辺ごと

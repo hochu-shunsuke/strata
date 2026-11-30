@@ -154,3 +154,72 @@ export function erodedFbm(n: Perlin, x: number, y: number, octaves: number): num
   }
   return (a / norm) * 1.6;
 }
+
+/** 3D の勾配の表（grad3 と同じ向き）。 */
+const G3: number[][] = [];
+for (let h = 0; h < 16; h++) {
+  const hh = h;
+  const g = (x: number, y: number, z: number) => {
+    const u = hh < 8 ? x : y;
+    const v = hh < 4 ? y : hh === 12 || hh === 14 ? x : z;
+    return ((hh & 1) === 0 ? u : -u) + ((hh & 2) === 0 ? v : -v);
+  };
+  G3.push([g(1, 0, 0), g(0, 1, 0), g(0, 0, 1)]);
+}
+
+/** 値と傾き（3D）。 */
+export interface Noised3 {
+  v: number;
+  dx: number;
+  dy: number;
+  dz: number;
+}
+
+/** 傾きつきの 3D 勾配ノイズ（noise3 と同じ値）。面の向き（法線）を、補間せずに正確に求めるのに使う。 */
+export function noised3(n: Perlin, x: number, y: number, z: number, out: Noised3): Noised3 {
+  const p = n.p;
+  const fx = Math.floor(x), fy = Math.floor(y), fz = Math.floor(z);
+  const X = fx & 255, Y = fy & 255, Z = fz & 255;
+  const tx = x - fx, ty = y - fy, tz = z - fz;
+  const u = tx * tx * tx * (tx * (tx * 6 - 15) + 10), v = ty * ty * ty * (ty * (ty * 6 - 15) + 10), w = tz * tz * tz * (tz * (tz * 6 - 15) + 10);
+  const du = 30 * tx * tx * (tx * (tx - 2) + 1), dv = 30 * ty * ty * (ty * (ty - 2) + 1), dw = 30 * tz * tz * (tz * (tz - 2) + 1);
+  const A = p[X] + Y, AA = p[A] + Z, AB = p[A + 1] + Z;
+  const B = p[X + 1] + Y, BA = p[B] + Z, BB = p[B + 1] + Z;
+  const ga = G3[p[AA] & 15], gb = G3[p[BA] & 15], gc = G3[p[AB] & 15], gd = G3[p[BB] & 15];
+  const ge = G3[p[AA + 1] & 15], gf = G3[p[BA + 1] & 15], gg = G3[p[AB + 1] & 15], gh = G3[p[BB + 1] & 15];
+  const dot = (g: number[], a: number, b: number, c: number) => g[0] * a + g[1] * b + g[2] * c;
+  const va = dot(ga, tx, ty, tz), vb = dot(gb, tx - 1, ty, tz), vc = dot(gc, tx, ty - 1, tz), vd = dot(gd, tx - 1, ty - 1, tz);
+  const ve = dot(ge, tx, ty, tz - 1), vf = dot(gf, tx - 1, ty, tz - 1), vg = dot(gg, tx, ty - 1, tz - 1), vh = dot(gh, tx - 1, ty - 1, tz - 1);
+  const k0 = vb - va, k1 = vc - va, k2 = ve - va, k3 = va - vb - vc + vd, k4 = va - vc - ve + vg, k5 = va - vb - ve + vf, k6 = -va + vb + vc - vd + ve - vf - vg + vh;
+  out.v = va + u * k0 + v * k1 + w * k2 + u * v * k3 + v * w * k4 + w * u * k5 + u * v * w * k6;
+  const grad = (i: number) =>
+    ga[i] + u * (gb[i] - ga[i]) + v * (gc[i] - ga[i]) + w * (ge[i] - ga[i]) +
+    u * v * (ga[i] - gb[i] - gc[i] + gd[i]) + v * w * (ga[i] - gc[i] - ge[i] + gg[i]) + w * u * (ga[i] - gb[i] - ge[i] + gf[i]) +
+    u * v * w * (-ga[i] + gb[i] + gc[i] - gd[i] + ge[i] - gf[i] - gg[i] + gh[i]);
+  out.dx = grad(0) + du * (k0 + v * k3 + w * k5 + v * w * k6);
+  out.dy = grad(1) + dv * (k1 + u * k3 + w * k4 + u * w * k6);
+  out.dz = grad(2) + dw * (k2 + u * k5 + v * k4 + u * v * k6);
+  return out;
+}
+
+const tmp3: Noised3 = { v: 0, dx: 0, dy: 0, dz: 0 };
+
+/** fbm3 と同じ値と、その傾き（入力の座標について）。 */
+export function fbm3d(n: Perlin, x: number, y: number, z: number, octaves: number, out: Noised3): Noised3 {
+  let sum = 0, dx = 0, dy = 0, dz = 0, amp = 1, norm = 0, f = 1;
+  for (let i = 0; i < octaves; i++) {
+    const r = noised3(n, x * f + i * 17.31, y * f + i * 5.17, z * f - i * 9.73, tmp3);
+    sum += amp * r.v;
+    dx += amp * f * r.dx;
+    dy += amp * f * r.dy;
+    dz += amp * f * r.dz;
+    norm += amp;
+    amp *= 0.5;
+    f *= 2;
+  }
+  out.v = sum / norm;
+  out.dx = dx / norm;
+  out.dy = dy / norm;
+  out.dz = dz / norm;
+  return out;
+}
