@@ -7,13 +7,13 @@ import { FlyControls } from './view/controls.ts';
 
 /**
  * 試作（issue #2・#11）: 同じ地形の式を、左は高さマップ・右は 3D の密度で描いて並べる。
- * URL: #seed  ?a=height&b=3d（片方だけなら ?a=3d&b=）  ?r=半径（チャンク数）
+ * URL: #seed  ?a=height&b=wild（height / 3d / wild。片方だけなら ?a=wild&b=）  ?r=半径（チャンク数）
  */
 const q = new URLSearchParams(location.search);
 const seedText = location.hash.slice(1) || 'strata';
 const seed = seedFromString(seedText);
 const modeA = (q.get('a') ?? 'height') as Mode;
-const modeB = (q.has('b') ? q.get('b') : '3d') as Mode | '';
+const modeB = (q.has('b') ? q.get('b') : 'wild') as Mode | '';
 const radius = Number(q.get('r')) || 10;
 const split = modeB !== '';
 
@@ -29,6 +29,21 @@ const terrain = new Terrain(seed);
 const col = newColumn();
 const h0 = terrain.surfaceHeight(0, 0, terrain.column(0, 0, col));
 camera.position.set(0, Math.max(h0, 0) + 140, 0);
+// 張り出しは山（縦の伸びが大きい所）にしか出ないので、開いたら一番近い山の前に出る（?at=origin で原点）
+let startYaw = 0;
+if (q.get('at') !== 'origin') {
+  search: for (let r = 0; r < 12000; r += 160)
+    for (let a = 0; a < 6.283; a += 160 / Math.max(160, r)) {
+      const x = Math.round(r * Math.cos(a)), z = Math.round(r * Math.sin(a));
+      const c = terrain.column(x, z, col);
+      if (c.s > 45 && c.h > 120) {
+        // 山の 260m 南、少し上から北を見る
+        camera.position.set(x, c.h + 60, z + 260);
+        startYaw = 0;
+        break search;
+      }
+    }
+}
 
 const SKY = new THREE.Color(0x9fc3df);
 const material = new THREE.MeshLambertMaterial({ vertexColors: true });
@@ -57,6 +72,8 @@ const sides = [makeScene(modeA)];
 if (split) sides.push(makeScene(modeB as Mode));
 
 const controls = new FlyControls(camera, renderer.domElement);
+controls.yaw = startYaw;
+controls.pitch = -0.12;
 const autoBtn = document.getElementById('auto')!;
 autoBtn.addEventListener('click', () => {
   controls.auto = !controls.auto;
@@ -93,7 +110,7 @@ function frame(now: number) {
     sides.forEach((s, i) => {
       const f = s.field;
       hud[i].textContent =
-        `${s.mode === 'height' ? 'HEIGHTMAP' : '3D DENSITY'}\n` +
+        `${s.mode === 'height' ? 'HEIGHTMAP' : s.mode === '3d' ? '3D DENSITY' : '3D WILD'}\n` +
         `chunk  ${f.avgMs.toFixed(1)} ms\n` +
         `full   ${f.firstFullMs ? (f.firstFullMs / 1000).toFixed(1) + ' s' : '…'}\n` +
         `chunks ${f.count}\n` +
