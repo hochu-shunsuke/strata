@@ -1,4 +1,4 @@
-import { Perlin, erodedFbm, fbm2, fbm3 } from './noise.ts';
+import { type Noised3, Perlin, erodedFbm, fbm2, fbm3, fbm3d } from './noise.ts';
 import { subSeed } from './rng.ts';
 import { type Climate, spline } from './spline.ts';
 
@@ -131,8 +131,12 @@ export interface Column {
   s: number;
   /** 気温（-1..1、高さで下がる） */
   t: number;
-  /** 台地らしさ（地層の色に使う、0..1） */
-  mesa: number;
+  /** 湿り気（-1..1） */
+  hum: number;
+  /** 2D の値（バイオームの選択に使う） */
+  c: number;
+  e: number;
+  pv: number;
 }
 
 export class Terrain {
@@ -144,6 +148,7 @@ export class Terrain {
   private readonly nJag: Perlin;
   private readonly n3: Perlin;
   private readonly nErode: Perlin;
+  private readonly nH: Perlin;
   readonly seed: number;
   private readonly cl: Climate = { c: 0, e: 0, w: 0, pv: 0 };
 
@@ -167,6 +172,7 @@ export class Terrain {
     this.nJag = new Perlin(subSeed(seed, 6));
     this.n3 = new Perlin(subSeed(seed, 7));
     this.nErode = new Perlin(subSeed(seed, 8));
+    this.nH = new Perlin(subSeed(seed, 9));
   }
 
   /** 2D の値。座標を少しゆがめて（domain warp）、等高線が丸くならないようにする。 */
@@ -198,10 +204,12 @@ export class Terrain {
     if (det > 0.5) h += det * erodedFbm(this.nErode, x / 900, z / 900, 6);
     out.h = h;
     out.s = Math.max(3, STRETCH.at(cl));
-    out.t = fbm2(this.nT, x / 15000, z / 15000, 3) * 1.4 - Math.max(0, h) / 420;
-    // 台地: 侵食度が 0.25..0.4 のあたり
-    const e = cl.e;
-    out.mesa = e < 0.15 || e > 0.5 ? 0 : e < 0.25 ? (e - 0.15) / 0.1 : e < 0.4 ? 1 : (0.5 - e) / 0.1;
+    // 気温は高さで下がる（750m で 1）。湿り気は大きなノイズ。どちらも形には効かない（バイオームの選択だけ、一覧 B1）
+    out.t = fbm2(this.nT, x / 15000, z / 15000, 3) * 1.9 + 0.12 - Math.max(0, h) / 750;
+    out.hum = fbm2(this.nH, x / 11000, z / 11000, 3) * 1.7;
+    out.c = cl.c;
+    out.e = cl.e;
+    out.pv = cl.pv;
     return out;
   }
 
@@ -211,6 +219,17 @@ export class Terrain {
    */
   noise3(x: number, y: number, z: number): number {
     return fbm3(this.n3, x / 60, y / 60, z / 60, 3) * this.amp;
+  }
+
+  /** 3D ノイズの傾き（世界の座標について）。法線を正確に求めるのに使う。 */
+  noise3Grad(x: number, y: number, z: number, out: Noised3): Noised3 {
+    fbm3d(this.n3, x / 60, y / 60, z / 60, 3, out);
+    const k = this.amp / 60;
+    out.v *= this.amp;
+    out.dx *= k;
+    out.dy *= k;
+    out.dz *= k;
+    return out;
   }
 
   /**
@@ -271,4 +290,4 @@ export function squeeze(d: number): number {
   return x / 2 - (x * x * x) / 24;
 }
 
-export const newColumn = (): Column => ({ h: 0, s: 1, t: 0, mesa: 0 });
+export const newColumn = (): Column => ({ h: 0, s: 1, t: 0, hum: 0, c: 0, e: 0, pv: 0 });
