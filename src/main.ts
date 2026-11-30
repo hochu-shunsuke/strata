@@ -7,6 +7,9 @@ import { MORNING, Sky, skyLight } from './render/sky.ts';
 import { Forest } from './render/trees/forest.ts';
 import { Grass } from './render/grass/grass.ts';
 import { topSurface } from './view/ground.ts';
+import { AudioEngine } from './audio/engine.ts';
+import { type Listener, Soundscape, listenerFrom } from './audio/soundscape.ts';
+import { soundTerrain } from './audio/terrainAdapter.ts';
 import { MOON_COLOR } from './render/timeOfDay.ts';
 import { REGION_N, REGION_SIZE, Water, coveredWaterMaterial } from './render/water.ts';
 import { type WeatherKind, WeatherCycle } from './render/weatherCycle.ts';
@@ -181,6 +184,55 @@ void REGION_SIZE;
 const sunView = new THREE.Vector3();
 let aboveGround = 0;
 
+// ── 音（island-maker の audio/。環境音・風・足音・BGM。録音は public/sounds/ の CC0）──
+// ブラウザは操作の後でないと音を出せないので、最初に触れた・押したときに始める。M で消音、B で BGM。
+let audio: AudioEngine | null = null;
+let soundscape: Soundscape | null = null;
+const soundT = soundTerrain(terrain);
+const listener: Listener = { x: 0, y: 0, z: 0, forwardX: 0, forwardZ: -1, altitude: 0, speed: 0, swimming: false };
+function startAudio(): void {
+  if (audio) {
+    audio.resume();
+    return;
+  }
+  try {
+    audio = new AudioEngine();
+    soundscape = new Soundscape(audio, seed);
+    soundscape.setMusic(true);
+    audio.setActive(true);
+    audio.resume();
+  } catch (error) {
+    // 音を作れなくても、見ることは止めない
+    audio = null;
+    soundscape = null;
+    console.warn('Audio is unavailable; continuing without sound.', error);
+  }
+}
+addEventListener('pointerdown', startAudio);
+addEventListener('keydown', (e) => {
+  startAudio();
+  if (e.repeat) return;
+  if (e.code === 'KeyM') audio?.toggleMute();
+  if (e.code === 'KeyB') soundscape?.toggleMusic();
+});
+const lastPos = new THREE.Vector3();
+let stepTimer = 0;
+function updateSound(dt: number, now: number): void {
+  const p = camera.position;
+  const speed = dt > 0 ? Math.hypot(p.x - lastPos.x, p.z - lastPos.z) / dt : 0;
+  lastPos.copy(p);
+  if (!soundscape) return;
+  soundscape.update(dt, listenerFrom(camera, Math.max(0, aboveGround), speed, false, listener), soundT, now);
+  // 足音: 歩いていて地面にいる間、歩く 2.6 歩/秒・走る 3 歩/秒（island-maker と同じ）
+  if (controls.walking && controls.onGround && speed > 0.8) {
+    stepTimer -= dt;
+    if (stepTimer <= 0) {
+      stepTimer = 1 / (speed > 7 ? 3.0 : 2.6);
+      soundscape.footstep(Math.min(1, 0.55 + speed / 20), soundT, p.x, p.z);
+    }
+  } else stepTimer = 0;
+}
+
 function frame(now: number) {
   const dt = Math.min(0.1, (now - last) / 1000);
   worst = Math.max(worst, now - last);
@@ -188,6 +240,7 @@ function frame(now: number) {
   controls.update(dt);
   updateRegion();
   aboveGround = camera.position.y - topSurface(terrain, camera.position.x, camera.position.z);
+  updateSound(dt, now / 1000);
   hour = (hour + (dt * 24) / DAY_SECONDS) % 24;
   weather.update(dt, hour);
   if (walkBtn) walkBtn.textContent = controls.walking ? 'FLY' : 'WALK';
