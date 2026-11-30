@@ -3,7 +3,9 @@ import type { Mode } from './gen/chunk.ts';
 import { seedFromString } from './gen/rng.ts';
 import { NOISE_AMP, Terrain, newColumn } from './gen/terrain.ts';
 import { ChunkField, WorkerPool, farMaterial } from './view/chunks.ts';
-import { MORNING, Sky } from './render/sky.ts';
+import { MORNING, Sky, skyLight } from './render/sky.ts';
+import { MOON_COLOR } from './render/timeOfDay.ts';
+import { REGION_N, REGION_SIZE, Water, coveredWaterMaterial } from './render/water.ts';
 import { type WeatherKind, WeatherCycle } from './render/weatherCycle.ts';
 import { FlyControls } from './view/controls.ts';
 
@@ -65,9 +67,6 @@ if (q.get('weather')) {
   weather.choose(q.get('weather') as WeatherKind);
 }
 const nearMaterial = new THREE.MeshLambertMaterial({ vertexColors: true });
-/** 海と湖の水面（同じ材質: 別々に作るといつか色や描く順がずれる。docs/traps.md） */
-const WATER = { color: 0x2f6f95, transparent: true, opacity: 0.82 };
-const waterMaterial = new THREE.MeshLambertMaterial(WATER);
 const pool = new WorkerPool(Math.max(2, Math.min(8, (navigator.hardwareConcurrency || 4) - 1)));
 /** 遠景の半径（m）。段 1: 256m のタイル、段 2: 1024m のタイル。 */
 const FAR1 = 2600, FAR2 = 10000;
@@ -79,22 +78,19 @@ function makeScene(mode: Mode) {
   // 空のドーム・太陽と環境の光・高さで濃くなる霧（FogExp2）
   const sky = new Sky(scene, MORNING, seed);
   const fog = scene.fog as THREE.FogExp2;
-  const sea = new THREE.Mesh(
-    new THREE.PlaneGeometry(viewDistance * 2.4, viewDistance * 2.4).rotateX(-Math.PI / 2),
-    waterMaterial,
-  );
-  sea.renderOrder = 1;
-  scene.add(sea);
+  // 海と湖の水面（island-maker の render/water.ts。海の板と湖の面が同じ材質を共有する: docs/traps.md）
+  const water = new Water(scene, sky.sunDirection, 0x86a3b8, 0xffd9a8);
+  const waterMaterial = water.material;
   const near = new ChunkField(pool, { seed, amp, mode, level: 0, radius: nearRadius, inner: 0, material: nearMaterial, water: waterMaterial, priority: 0 });
   const fields = [near];
   if (!split) {
     // 遠景（一覧 A10・G2）: 近くの 3D のチャンクの外を、地表の高さだけの粗い面で
-    const f1 = new ChunkField(pool, { seed, amp, mode: 'far', level: 1, radius: FAR1, inner: nearRadius * 0.7, material: farMaterial(near.coverage), water: farMaterial(near.coverage, new THREE.MeshLambertMaterial(WATER)), priority: 1 });
-    const f2 = new ChunkField(pool, { seed, amp, mode: 'far', level: 2, radius: FAR2, inner: FAR1 * 0.7, material: farMaterial(f1.coverage), water: farMaterial(f1.coverage, new THREE.MeshLambertMaterial(WATER)), priority: 2 });
+    const f1 = new ChunkField(pool, { seed, amp, mode: 'far', level: 1, radius: FAR1, inner: nearRadius * 0.7, material: farMaterial(near.coverage), water: coveredWaterMaterial(near.coverage.texture, near.coverage.tileSize), priority: 1 });
+    const f2 = new ChunkField(pool, { seed, amp, mode: 'far', level: 2, radius: FAR2, inner: FAR1 * 0.7, material: farMaterial(f1.coverage), water: coveredWaterMaterial(f1.coverage.texture, f1.coverage.tileSize), priority: 2 });
     fields.push(f1, f2);
   }
   for (const f of fields) scene.add(f.group);
-  return { scene, fields, sea, mode, sky, fog };
+  return { scene, fields, water, mode, sky, fog };
 }
 
 const sides = [makeScene(modeA)];
@@ -134,11 +130,52 @@ let frames = 0, fpsT = performance.now(), fps = 0, worst = 0, last = performance
 const t0 = performance.now();
 let readyMs = 0;
 
+/** 水: 照り返しの向きと色、水の中の明るさを時刻で（island-maker と同じ。夜の海が昼の色のまま光らないように）。 */
+const waterBase = { shallow: new THREE.Color(), mid: new THREE.Color(), deep: new THREE.Color(), sun: new THREE.Color(), init: false };
+function updateWater(s: (typeof sides)[number], elevation: number): void {
+  const wu = s.water.material.uniforms;
+  if (!waterBase.init) {
+    waterBase.shallow.copy(wu.uShallow.value);
+    waterBase.mid.copy(wu.uMid.value);
+    waterBase.deep.copy(wu.uDeep.value);
+    waterBase.sun.copy(wu.uSunColor.value);
+    waterBase.init = true;
+  }
+  (wu.uSunDir.value as THREE.Vector3).copy(s.sky.sunDirection);
+  (wu.uSkyColor.value as THREE.Color).copy(s.fog.color);
+  const bright = THREE.MathUtils.clamp(0.15 + 0.85 * THREE.MathUtils.smoothstep(elevation, -6, 10), 0.15, 1);
+  (wu.uShallow.value as THREE.Color).copy(waterBase.shallow).multiplyScalar(bright);
+  (wu.uMid.value as THREE.Color).copy(waterBase.mid).multiplyScalar(bright);
+  (wu.uDeep.value as THREE.Color).copy(waterBase.deep).multiplyScalar(bright);
+  const day = THREE.MathUtils.smoothstep(elevation, -6, 10);
+  (wu.uSunColor.value as THREE.Color).copy(MOON_COLOR).multiplyScalar(0.7).lerp(waterBase.sun, day);
+  wu.uFoamLight.value = Math.max(0.18, bright);
+  void skyLight;
+}
+
+/** 水深の地図: カメラが中心から 1km 離れたら、裏の糸で作り直す（約 0.3 秒）。 */
+let regionAt: THREE.Vector2 | null = null;
+let regionBusy = false;
+function updateRegion(): void {
+  const c = camera.position;
+  if (regionBusy || (regionAt && Math.hypot(c.x - regionAt.x, c.z - regionAt.y) < 1000)) return;
+  regionBusy = true;
+  const cx = Math.round(c.x / 256) * 256, cz = Math.round(c.z / 256) * 256;
+  pool.submit({ seed, amp, mode: 'region', level: REGION_N, cx, cz }, -1, (r) => {
+    regionBusy = false;
+    regionAt = new THREE.Vector2(cx, cz);
+    // 材質は全部の側で同じもの（water.ts の shared）なので 1 回でよい
+    sides[0].water.setHeightMap(r.heights!, REGION_N, cx, cz);
+  });
+}
+void REGION_SIZE;
+
 function frame(now: number) {
   const dt = Math.min(0.1, (now - last) / 1000);
   worst = Math.max(worst, now - last);
   last = now;
   controls.update(dt);
+  updateRegion();
   hour = (hour + (dt * 24) / DAY_SECONDS) % 24;
   weather.update(dt, hour);
   if (walkBtn) walkBtn.textContent = controls.walking ? 'FLY' : 'WALK';
@@ -153,8 +190,8 @@ function frame(now: number) {
     s.fog.density = (split ? 2.2 / nearRadius : FOG * THREE.MathUtils.lerp(1, 0.5, clear)) * tm.fog;
     s.sky.update(camera, now / 1000);
     for (const f of s.fields) f.update(camera.position);
-    // 海の板は 400m 刻みで追う（docs/traps.md）
-    s.sea.position.set(Math.round(camera.position.x / 400) * 400, 0, Math.round(camera.position.z / 400) * 400);
+    s.water.update(camera, now / 1000);
+    updateWater(s, tm.elevation);
     renderer.setViewport(i * half, 0, half, h);
     renderer.setScissor(i * half, 0, half, h);
     renderer.render(s.scene, camera);
