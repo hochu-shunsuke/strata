@@ -1,4 +1,5 @@
 import { type Noised3, Perlin, erodedFbm, fbm2, fbm3, fbm3d } from './noise.ts';
+import { LAKE_CELL, Lakes } from './lake.ts';
 import { subSeed } from './rng.ts';
 import { type Climate, spline } from './spline.ts';
 
@@ -133,6 +134,8 @@ export interface Column {
   t: number;
   /** 湿り気（-1..1） */
   hum: number;
+  /** この点が湖の円の中なら水面の高さ（m）、外なら NaN */
+  lake: number;
   /** 2D の値（バイオームの選択に使う） */
   c: number;
   e: number;
@@ -149,6 +152,8 @@ export class Terrain {
   private readonly n3: Perlin;
   private readonly nErode: Perlin;
   private readonly nH: Perlin;
+  private readonly lakes: Lakes;
+  private readonly baseTmp = { h: 0, s: 1, t: 0, hum: 0, lake: NaN, c: 0, e: 0, pv: 0 };
   readonly seed: number;
   private readonly cl: Climate = { c: 0, e: 0, w: 0, pv: 0 };
 
@@ -173,6 +178,7 @@ export class Terrain {
     this.n3 = new Perlin(subSeed(seed, 7));
     this.nErode = new Perlin(subSeed(seed, 8));
     this.nH = new Perlin(subSeed(seed, 9));
+    this.lakes = new Lakes(seed, (x, z) => this.baseColumn(x, z, this.baseTmp));
   }
 
   /** 2D の値。座標を少しゆがめて（domain warp）、等高線が丸くならないようにする。 */
@@ -191,6 +197,32 @@ export class Terrain {
   }
 
   column(x: number, z: number, out: Column): Column {
+    this.baseColumn(x, z, out);
+    // 湖（一覧 D3）: 近くの区画の湖の円の中なら、お椀の形に掘り、水面の高さを持たせる
+    out.lake = NaN;
+    const ci = Math.floor(x / LAKE_CELL), cj = Math.floor(z / LAKE_CELL);
+    for (let dj = -1; dj <= 1; dj++)
+      for (let di = -1; di <= 1; di++) {
+        const lk = this.lakes.cell(ci + di, cj + dj);
+        if (!lk) continue;
+        const dx = x - lk.x, dz = z - lk.z;
+        const d2 = dx * dx + dz * dz;
+        if (d2 >= lk.r * lk.r) continue;
+        // 岸を入り組ませる: 半径をノイズで ±30% 揺らす。基準を 0.7R にして、揺らしても円（R）の外へ出さない
+        const wob = fbm2(this.nWarp, x / 130 + 91.7, z / 130 - 33.1, 3);
+        const q = (Math.sqrt(d2) / (lk.r * 0.7)) * (1 + 0.3 * wob);
+        const floor = lk.level - lk.depth * (1 - q * q);
+        const w = q < 0.55 ? 1 : q > 1 ? 0 : 1 - ((q - 0.55) / 0.45) * ((q - 0.55) / 0.45) * (3 - 2 * ((q - 0.55) / 0.45));
+        const carved = out.h + (floor - out.h) * w;
+        if (carved < out.h) out.h = carved;
+        out.s = out.s + (2 - out.s) * w; // 湖の底は 3D ノイズを弱く
+        out.lake = lk.level;
+      }
+    return out;
+  }
+
+  /** 湖を掘る前の column。 */
+  private baseColumn(x: number, z: number, out: Column): Column {
     const cl = this.climate(x, z);
     const jag = JAG.at(cl);
     let h = OFFSET.at(cl);
@@ -290,4 +322,4 @@ export function squeeze(d: number): number {
   return x / 2 - (x * x * x) / 24;
 }
 
-export const newColumn = (): Column => ({ h: 0, s: 1, t: 0, hum: 0, c: 0, e: 0, pv: 0 });
+export const newColumn = (): Column => ({ h: 0, s: 1, t: 0, hum: 0, lake: NaN, c: 0, e: 0, pv: 0 });

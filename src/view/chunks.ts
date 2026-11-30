@@ -13,6 +13,8 @@ interface Reply {
   normals: Float32Array;
   colors: Float32Array;
   indices: Uint32Array;
+  waterPositions: Float32Array;
+  waterIndices: Uint32Array;
 }
 
 export class WorkerPool {
@@ -93,6 +95,8 @@ export interface FieldOptions {
   /** 内側の半径（m）。これより内のタイルは作らない（細かい段に任せる） */
   inner: number;
   material: THREE.Material;
+  /** 湖の水面の材質（海と同じもの） */
+  water: THREE.Material;
   /** 先に作る順（小さいほど先） */
   priority: number;
 }
@@ -152,6 +156,7 @@ export class ChunkField {
       if (m !== 'pending') {
         this.group.remove(m);
         m.geometry.dispose();
+        for (const w of m.children as THREE.Mesh[]) w.geometry.dispose();
         this.tris -= m.userData.tris;
         const [cx, cz] = k.split(',').map(Number);
         this.coverage.set(cx, cz, false);
@@ -176,9 +181,21 @@ export class ChunkField {
         g.computeBoundingSphere();
         const m = new THREE.Mesh(g, o.material);
         m.position.set(cx * S, 0, cz * S);
+        if (r.waterIndices.length) {
+          // 湖の水面は地面の子にする（一緒に置き、一緒に捨てる）
+          const wg = new THREE.BufferGeometry();
+          wg.setAttribute('position', new THREE.BufferAttribute(r.waterPositions, 3));
+          wg.setIndex(new THREE.BufferAttribute(r.waterIndices, 1));
+          wg.computeVertexNormals();
+          wg.computeBoundingSphere();
+          const wm = new THREE.Mesh(wg, o.water);
+          wm.renderOrder = 1;
+          m.add(wm);
+        }
         m.userData.tris = r.indices.length / 3;
         m.matrixAutoUpdate = false;
         m.updateMatrix();
+        m.updateMatrixWorld(true);
         this.tris += m.userData.tris;
         this.group.add(m);
         this.tiles.set(key, m);
@@ -190,10 +207,10 @@ export class ChunkField {
 
 /**
  * 遠景の材質: 一段細かい段のできているタイルの上では描かない（重なってチラつかないように）。
- * 細かい段がまだ無い所は粗い段が見えるので、地面に穴は空かない。
+ * 細かい段がまだ無い所は粗い段が見えるので、地面に穴は空かない。湖の水面にも同じものを付ける。
  */
-export function farMaterial(finer: Coverage): THREE.MeshLambertMaterial {
-  const m = new THREE.MeshLambertMaterial({ vertexColors: true });
+export function farMaterial(finer: Coverage, base: THREE.MeshLambertMaterial = new THREE.MeshLambertMaterial({ vertexColors: true })): THREE.MeshLambertMaterial {
+  const m = base;
   m.onBeforeCompile = (sh) => {
     sh.uniforms.uCover = { value: finer.texture };
     sh.uniforms.uCoverSize = { value: finer.tileSize };
@@ -208,6 +225,6 @@ export function farMaterial(finer: Coverage): THREE.MeshLambertMaterial {
         'void main() {\n  vec2 tile = floor(vWorldXZ / uCoverSize);\n  vec2 cuv = (mod(tile, 64.0) + 0.5) / 64.0;\n  if (texture2D(uCover, cuv).r > 0.5) discard;',
       );
   };
-  m.customProgramCacheKey = () => `far-${finer.tileSize}`;
+  m.customProgramCacheKey = () => `far-${finer.tileSize}-${m.transparent ? 'w' : 'g'}`;
   return m;
 }

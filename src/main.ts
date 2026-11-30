@@ -51,6 +51,9 @@ if (q.get('at') !== 'origin' && !q.get('cam')) {
 
 const SKY = new THREE.Color(0x9fc3df);
 const nearMaterial = new THREE.MeshLambertMaterial({ vertexColors: true });
+/** 海と湖の水面（同じ材質: 別々に作るといつか色や描く順がずれる。docs/traps.md） */
+const WATER = { color: 0x2f6f95, transparent: true, opacity: 0.82 };
+const waterMaterial = new THREE.MeshLambertMaterial(WATER);
 const pool = new WorkerPool(Math.max(2, Math.min(8, (navigator.hardwareConcurrency || 4) - 1)));
 /** 遠景の半径（m）。段 1: 256m のタイル、段 2: 1024m のタイル。 */
 const FAR1 = 2600, FAR2 = 10000;
@@ -68,16 +71,16 @@ function makeScene(mode: Mode) {
   scene.add(sun);
   const sea = new THREE.Mesh(
     new THREE.PlaneGeometry(viewDistance * 2.4, viewDistance * 2.4).rotateX(-Math.PI / 2),
-    new THREE.MeshLambertMaterial({ color: 0x2f6f95, transparent: true, opacity: 0.82 }),
+    waterMaterial,
   );
   sea.renderOrder = 1;
   scene.add(sea);
-  const near = new ChunkField(pool, { seed, amp, mode, level: 0, radius: nearRadius, inner: 0, material: nearMaterial, priority: 0 });
+  const near = new ChunkField(pool, { seed, amp, mode, level: 0, radius: nearRadius, inner: 0, material: nearMaterial, water: waterMaterial, priority: 0 });
   const fields = [near];
   if (!split) {
     // 遠景（一覧 A10・G2）: 近くの 3D のチャンクの外を、地表の高さだけの粗い面で
-    const f1 = new ChunkField(pool, { seed, amp, mode: 'far', level: 1, radius: FAR1, inner: nearRadius * 0.7, material: farMaterial(near.coverage), priority: 1 });
-    const f2 = new ChunkField(pool, { seed, amp, mode: 'far', level: 2, radius: FAR2, inner: FAR1 * 0.7, material: farMaterial(f1.coverage), priority: 2 });
+    const f1 = new ChunkField(pool, { seed, amp, mode: 'far', level: 1, radius: FAR1, inner: nearRadius * 0.7, material: farMaterial(near.coverage), water: farMaterial(near.coverage, new THREE.MeshLambertMaterial(WATER)), priority: 1 });
+    const f2 = new ChunkField(pool, { seed, amp, mode: 'far', level: 2, radius: FAR2, inner: FAR1 * 0.7, material: farMaterial(f1.coverage), water: farMaterial(f1.coverage, new THREE.MeshLambertMaterial(WATER)), priority: 2 });
     fields.push(f1, f2);
   }
   for (const f of fields) scene.add(f.group);

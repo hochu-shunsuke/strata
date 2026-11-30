@@ -20,6 +20,30 @@ export interface ChunkMesh {
   normals: Float32Array;
   colors: Float32Array;
   indices: Uint32Array;
+  /** 湖の水面（無ければ空） */
+  waterPositions: Float32Array;
+  waterIndices: Uint32Array;
+}
+
+/**
+ * 湖の水面: 升目の 4 隅が同じ湖の円の中で、どこかの隅の地面が水面より下なら、水面の高さに四角を出す。
+ * 縁では地面が水面より高いので、四角は地面の下に隠れる。
+ * lake[k]・h[k] は (n+1)² の升目の点（k = j*(n+1)+i）、step は升目の幅、ox・oz は点 0 のチャンク内の位置。
+ */
+function lakeWater(lake: ArrayLike<number>, h: ArrayLike<number>, n: number, step: number, ox: number, oz: number, stride = n + 1, i0 = 0): { waterPositions: Float32Array; waterIndices: Uint32Array } {
+  const pos: number[] = [], ind: number[] = [];
+  for (let j = i0; j < i0 + n; j++)
+    for (let i = i0; i < i0 + n; i++) {
+      const a = j * stride + i, b = a + 1, c = a + stride, d = c + 1;
+      const L = lake[a];
+      if (L !== L || lake[b] !== L || lake[c] !== L || lake[d] !== L) continue;
+      if (Math.min(h[a], h[b], h[c], h[d]) > L) continue;
+      const v = pos.length / 3;
+      const x = ox + (i - i0) * step, z = oz + (j - i0) * step;
+      pos.push(x, L, z, x + step, L, z, x, L, z + step, x + step, L, z + step);
+      ind.push(v, v + 2, v + 1, v + 1, v + 2, v + 3);
+    }
+  return { waterPositions: new Float32Array(pos), waterIndices: new Uint32Array(ind) };
 }
 
 /** 格子の角（x0-4 から 4m おきに 19 本）の column。 */
@@ -79,6 +103,7 @@ export function buildFar(t: Terrain, level: number, tx: number, tz: number): Chu
   const P = FN + 3; // 法線のため 1 つ外側まで（p = 0..N+2、x = x0 + (p-1)*step）
   const h = new Float32Array(P * P);
   const clim: ClimateAt[] = [];
+  const lk = new Float32Array(P * P);
   const col = newColumn();
   for (let q = 0; q < P; q++)
     for (let p = 0; p < P; p++) {
@@ -86,6 +111,7 @@ export function buildFar(t: Terrain, level: number, tx: number, tz: number): Chu
       t.column(x, z, col);
       h[q * P + p] = t.surfaceHeight(x, z, col);
       clim[q * P + p] = { t: col.t, hum: col.hum, c: col.c, e: col.e };
+      lk[q * P + p] = col.lake;
     }
   const M = FN + 1;
   const positions = new Float32Array(M * M * 3);
@@ -116,7 +142,7 @@ export function buildFar(t: Terrain, level: number, tx: number, tz: number): Chu
       indices[n++] = a; indices[n++] = c; indices[n++] = b;
       indices[n++] = b; indices[n++] = c; indices[n++] = d;
     }
-  return { positions, normals, colors, indices };
+  return { positions, normals, colors, indices, ...lakeWater(lk, h, FN, step, 0, 0, P, 1) };
 }
 
 // ---------- 高さマップ ----------
@@ -168,7 +194,13 @@ function buildHeight(t: Terrain, cx: number, cz: number): ChunkMesh {
       indices[n++] = a; indices[n++] = c; indices[n++] = b;
       indices[n++] = b; indices[n++] = c; indices[n++] = d;
     }
-  return { positions, normals, colors, indices };
+  // 湖: 角（4m）の升目で
+  const lk = new Float32Array(19 * 19), hh = new Float32Array(19 * 19);
+  for (let k = 0; k < cols.length; k++) {
+    lk[k] = cols[k].lake;
+    hh[k] = hc[k];
+  }
+  return { positions, normals, colors, indices, ...lakeWater(lk, hh, 16, CXZ, 0, 0, 19, 1) };
 }
 
 // ---------- 3D の密度（surface nets） ----------
@@ -299,7 +331,13 @@ function build3d(t: Terrain, cx: number, cz: number): ChunkMesh {
         }
         if (s0 !== d[idx(p, q, k + 1)] > 0) quad(vid[cid(p - 1, q - 1, k)], vid[cid(p, q - 1, k)], vid[cid(p, q, k)], vid[cid(p - 1, q, k)], s0, 1);
       }
+  const lk = new Float32Array(19 * 19), hh = new Float32Array(19 * 19);
+  for (let k = 0; k < cols.length; k++) {
+    lk[k] = cols[k].lake;
+    hh[k] = cols[k].h;
+  }
   return {
+    ...lakeWater(lk, hh, 16, CXZ, 0, 0, 19, 1),
     positions: new Float32Array(pos),
     normals: new Float32Array(nor),
     colors: new Float32Array(colArr),
