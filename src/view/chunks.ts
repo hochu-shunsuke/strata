@@ -17,6 +17,7 @@ export interface Reply {
   indices: Uint32Array;
   waterPositions: Float32Array;
   waterIndices: Uint32Array;
+  trees: Float32Array;
 }
 
 export class WorkerPool {
@@ -81,6 +82,12 @@ export class Coverage {
     this.texture.wrapT = THREE.RepeatWrapping;
   }
 
+  /** 世界の点 (x, z) のタイルができているか。 */
+  has(x: number, z: number): boolean {
+    const tx = Math.floor(x / this.tileSize), tz = Math.floor(z / this.tileSize);
+    return this.data[(((tz % 64) + 64) % 64) * 64 + (((tx % 64) + 64) % 64)] > 0;
+  }
+
   set(tx: number, tz: number, on: boolean): void {
     this.data[(((tz % 64) + 64) % 64) * 64 + (((tx % 64) + 64) % 64)] = on ? 255 : 0;
     this.texture.needsUpdate = true;
@@ -108,6 +115,8 @@ export class ChunkField {
   private readonly tiles = new Map<string, THREE.Mesh | 'pending'>();
   readonly times: number[] = [];
   tris = 0;
+  /** タイルが増えたり減ったりするたびに上がる（木の描き直しの合図） */
+  version = 0;
   readonly coverage: Coverage;
   private readonly pool: WorkerPool;
   readonly o: FieldOptions;
@@ -122,6 +131,11 @@ export class ChunkField {
 
   get count(): number {
     return this.tiles.size;
+  }
+
+  /** できているタイル（木を集めるのに使う）。 */
+  *meshes(): Iterable<THREE.Mesh> {
+    for (const m of this.tiles.values()) if (m !== 'pending') yield m;
   }
 
   get pending(): number {
@@ -162,6 +176,7 @@ export class ChunkField {
         this.tris -= m.userData.tris;
         const [cx, cz] = k.split(',').map(Number);
         this.coverage.set(cx, cz, false);
+        this.version++;
       }
       this.tiles.delete(k);
     }
@@ -195,6 +210,8 @@ export class ChunkField {
           m.add(wm);
         }
         m.userData.tris = r.indices.length / 3;
+        m.userData.trees = r.trees;
+        if (r.trees.length) this.version++;
         m.matrixAutoUpdate = false;
         m.updateMatrix();
         m.updateMatrixWorld(true);

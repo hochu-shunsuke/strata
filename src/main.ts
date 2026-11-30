@@ -4,6 +4,7 @@ import { seedFromString } from './gen/rng.ts';
 import { NOISE_AMP, Terrain, newColumn } from './gen/terrain.ts';
 import { ChunkField, WorkerPool, farMaterial } from './view/chunks.ts';
 import { MORNING, Sky, skyLight } from './render/sky.ts';
+import { Forest } from './render/trees/forest.ts';
 import { MOON_COLOR } from './render/timeOfDay.ts';
 import { REGION_N, REGION_SIZE, Water, coveredWaterMaterial } from './render/water.ts';
 import { type WeatherKind, WeatherCycle } from './render/weatherCycle.ts';
@@ -90,7 +91,10 @@ function makeScene(mode: Mode) {
     fields.push(f1, f2);
   }
   for (const f of fields) scene.add(f.group);
-  return { scene, fields, water, mode, sky, fog };
+  // 木（近くのチャンクが置いた位置に、近くは本物の形・その先は写真の板）
+  const forest = new Forest(renderer);
+  scene.add(forest.group);
+  return { scene, fields, water, mode, sky, fog, forest };
 }
 
 const sides = [makeScene(modeA)];
@@ -190,6 +194,9 @@ function frame(now: number) {
     s.fog.density = (split ? 2.2 / nearRadius : FOG * THREE.MathUtils.lerp(1, 0.5, clear)) * tm.fog;
     s.sky.update(camera, now / 1000);
     for (const f of s.fields) f.update(camera.position);
+    const f1 = s.fields[1];
+    s.forest.update(camera.position, s.fields[0].version + (f1 ? f1.version * 7919 : 0), s.fields[0].meshes(), f1 && { meshes: f1.meshes(), covered: (x, z) => s.fields[0].coverage.has(x, z) });
+    s.forest.setTime(now / 1000, s.sky.sunDirection, skyLight.trans, camera);
     s.water.update(camera, now / 1000);
     updateWater(s, tm.elevation);
     renderer.setViewport(i * half, 0, half, h);
@@ -219,7 +226,7 @@ function frame(now: number) {
       // 閉じた札は 1 行だけ
       hud[i]!.querySelector('.head')!.textContent = `${fps.toFixed(0)} fps · ${(tris / 1e6).toFixed(1)}M${split ? ' · ' + mode : ''}`;
       hud[i]!.querySelector('.more')!.textContent =
-        `${lines.join('\n')}\nworst ${worst.toFixed(0)} ms · ready ${readyMs ? (readyMs / 1000).toFixed(1) + 's' : '…'}\n${seedText} · amp ${amp} · ${Math.floor(hour)}:${String(Math.floor((hour % 1) * 60)).padStart(2, '0')} ${weather.kind}\n${p.x.toFixed(0)}, ${p.y.toFixed(0)}, ${p.z.toFixed(0)}`;
+        `${lines.join('\n')}\ntrees ${s.forest.count.real} + ${s.forest.count.far}\nworst ${worst.toFixed(0)} ms · ready ${readyMs ? (readyMs / 1000).toFixed(1) + 's' : '…'}\n${seedText} · amp ${amp} · ${Math.floor(hour)}:${String(Math.floor((hour % 1) * 60)).padStart(2, '0')} ${weather.kind}\n${p.x.toFixed(0)}, ${p.y.toFixed(0)}, ${p.z.toFixed(0)}`;
     });
     worst = 0;
   }
