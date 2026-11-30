@@ -10,6 +10,7 @@ import { topSurface } from './view/ground.ts';
 import { AudioEngine } from './audio/engine.ts';
 import { type Listener, Soundscape, listenerFrom } from './audio/soundscape.ts';
 import { soundTerrain } from './audio/terrainAdapter.ts';
+import { Creatures } from './render/creatures.ts';
 import { MOON_COLOR } from './render/timeOfDay.ts';
 import { REGION_N, REGION_SIZE, Water, coveredWaterMaterial } from './render/water.ts';
 import { type WeatherKind, WeatherCycle } from './render/weatherCycle.ts';
@@ -217,10 +218,23 @@ addEventListener('keydown', (e) => {
 });
 const lastPos = new THREE.Vector3();
 let stepTimer = 0;
+
+// ── 生き物（island-maker の render/creatures.ts。鹿・馬・驢馬・狐・蝶、Quaternius の CC0 モデル）──
+// 2km の区画ごとに居場所を決める。地面から 300m より低くなったら読み込みを始め、200m より高い間は描かない。
+const creatures = new Creatures(sides[0].scene);
+(window as unknown as { __creatures: unknown }).__creatures = creatures;
+creatures.setWorld(soundT, (x, z) => topSurface(terrain, x, z), seed);
+function updateCreatures(dt: number, speed: number): void {
+  if (aboveGround < 300) creatures.activate();
+  creatures.visible = aboveGround < 200;
+  creatures.updateCells(camera.position.x, camera.position.z);
+  creatures.update(dt, { x: camera.position.x, z: camera.position.z, speed, flying: !controls.walking, hour, calm: weather.kind !== 'fog' });
+}
 function updateSound(dt: number, now: number): void {
   const p = camera.position;
   const speed = dt > 0 ? Math.hypot(p.x - lastPos.x, p.z - lastPos.z) / dt : 0;
   lastPos.copy(p);
+  updateCreatures(dt, speed);
   if (!soundscape) return;
   soundscape.update(dt, listenerFrom(camera, Math.max(0, aboveGround), speed, false, listener), soundT, now);
   // 足音: 歩いていて地面にいる間、歩く 2.6 歩/秒・走る 3 歩/秒（island-maker と同じ）
