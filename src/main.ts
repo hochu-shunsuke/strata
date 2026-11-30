@@ -11,6 +11,7 @@ import { AudioEngine } from './audio/engine.ts';
 import { type Listener, Soundscape, listenerFrom } from './audio/soundscape.ts';
 import { soundTerrain } from './audio/terrainAdapter.ts';
 import { Creatures } from './render/creatures.ts';
+import { attachStick } from './ui/touch.ts';
 import { MOON_COLOR } from './render/timeOfDay.ts';
 import { REGION_N, REGION_SIZE, Water, coveredWaterMaterial } from './render/water.ts';
 import { type WeatherKind, WeatherCycle } from './render/weatherCycle.ts';
@@ -224,6 +225,45 @@ let stepTimer = 0;
 const creatures = new Creatures(sides[0].scene);
 (window as unknown as { __creatures: unknown }).__creatures = creatures;
 creatures.setWorld(soundT, (x, z) => topSurface(terrain, x, z), seed);
+// ── ホーム（左下に名前と入口。後ろは自動で飛ぶ景色）──
+// ?cam= や ?hud=0（撮影・測定）ではホームを出さない
+const home = !camQ && q.get('hud') !== '0';
+if (!home) document.body.classList.remove('home');
+else controls.auto = true;
+const seedInput = document.getElementById('seed') as HTMLInputElement | null;
+if (seedInput) seedInput.value = seedText;
+function goSeed(text: string): void {
+  const t = text.trim().replace(/[^0-9A-Za-z_-]/g, '').slice(0, 24);
+  if (!t || t === seedText) return;
+  location.hash = t;
+  location.reload();
+}
+seedInput?.addEventListener('keydown', (e) => {
+  e.stopPropagation();
+  if (e.key === 'Enter') goSeed(seedInput.value);
+});
+seedInput?.addEventListener('change', () => goSeed(seedInput.value));
+document.getElementById('newseed')?.addEventListener('click', () => {
+  const abc = 'abcdefghijkmnpqrstuvwxyz23456789';
+  goSeed(Array.from({ length: 8 }, () => abc[Math.floor(Math.random() * abc.length)]).join(''));
+});
+function enter(): void {
+  document.body.classList.remove('home');
+  controls.auto = false;
+  if (autoBtn) autoBtn.textContent = 'AUTO';
+  startAudio();
+}
+document.getElementById('enter')?.addEventListener('click', enter);
+addEventListener('keydown', (e) => {
+  if (e.code === 'Escape' && !document.body.classList.contains('home')) {
+    document.body.classList.add('home');
+    if (controls.walking) controls.toggleWalk();
+    controls.auto = true;
+  } else if (e.code === 'Enter' && document.body.classList.contains('home') && document.activeElement !== seedInput) enter();
+});
+const stickEl = document.getElementById('stick');
+if (stickEl) attachStick(stickEl, stickEl.querySelector('.knob') as HTMLElement, controls);
+
 function updateCreatures(dt: number, speed: number): void {
   if (aboveGround < 300) creatures.activate();
   creatures.visible = aboveGround < 200;
