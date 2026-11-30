@@ -6,9 +6,11 @@ import type { Job } from '../gen/worker.ts';
  * チャンク・遠景のタイルを近い所から作って並べ、遠くなったら捨てる。生成時間を測る。
  * 裏の糸（Worker）の束は全部の段で共有する。
  */
-interface Reply {
+export interface Reply {
   id: number;
   ms: number;
+  /** 高さの地図（mode: 'region'） */
+  heights?: Float32Array;
   positions: Float32Array;
   normals: Float32Array;
   colors: Float32Array;
