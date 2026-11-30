@@ -89,7 +89,8 @@ if (split) sides.push(makeScene(modeB as Mode));
 (window as unknown as { __sides: unknown; __camera: unknown }).__sides = sides;
 (window as unknown as { __camera: unknown }).__camera = camera;
 
-const controls = new FlyControls(camera, renderer.domElement);
+const controls = new FlyControls(camera, renderer.domElement, terrain);
+(window as unknown as { __controls: unknown }).__controls = controls;
 controls.yaw = startYaw;
 controls.pitch = -0.12;
 // 決まった視点（スクリーンショット用）: ?cam=x,y,z,向き(度),見下ろし(度)。向き 0 = 北（-z）
@@ -100,9 +101,15 @@ if (camQ) {
   controls.yaw = ((yaw || 0) * Math.PI) / 180;
   controls.pitch = ((pitch || 0) * Math.PI) / 180;
 }
-if (q.get('hud') === '0') for (const id of ['hudA', 'hudB', 'auto']) document.getElementById(id)?.remove();
+if (q.get('hud') === '0') for (const id of ['hudA', 'hudB', 'auto', 'walk']) document.getElementById(id)?.remove();
 const autoBtn = document.getElementById('auto');
+const walkBtn = document.getElementById('walk');
+walkBtn?.addEventListener('click', () => {
+  walkBtn.textContent = controls.toggleWalk() ? 'FLY' : 'WALK';
+  if (autoBtn) autoBtn.textContent = 'AUTO';
+});
 autoBtn?.addEventListener('click', () => {
+  if (controls.walking && walkBtn) walkBtn.textContent = controls.toggleWalk() ? 'FLY' : 'WALK';
   controls.auto = !controls.auto;
   autoBtn!.textContent = controls.auto ? 'STOP' : 'AUTO';
 });
@@ -119,6 +126,7 @@ function frame(now: number) {
   worst = Math.max(worst, now - last);
   last = now;
   controls.update(dt);
+  if (walkBtn) walkBtn.textContent = controls.walking ? 'FLY' : 'WALK';
   const w = innerWidth, h = innerHeight;
   const half = split ? Math.floor(w / 2) : w;
   camera.aspect = half / h;

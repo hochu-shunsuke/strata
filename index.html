@@ -13,13 +13,16 @@
   .hud .more { display: none; }
   .hud.open .more { display: block; }
   #divider { position: fixed; top: 0; bottom: 0; left: 50%; width: 2px; background: rgba(255,255,255,.7); pointer-events: none; }
-  #auto { position: fixed; bottom: max(6px, env(safe-area-inset-bottom)); right: max(6px, env(safe-area-inset-right)); background: rgba(10,20,30,.45); color: #fff; border: 1px solid #fff6; border-radius: 5px; padding: 5px 9px; font: inherit; }
+  #walk { right: calc(max(6px, env(safe-area-inset-right)) + 58px); }
+  #auto { right: max(6px, env(safe-area-inset-right)); }
+  #auto, #walk { position: fixed; bottom: max(6px, env(safe-area-inset-bottom)); background: rgba(10,20,30,.45); color: #fff; border: 1px solid #fff6; border-radius: 5px; padding: 5px 9px; font: inherit; }
 </style>
 </head>
 <body>
 <div id="divider"></div>
 <div id="hudA" class="hud"><span class="head"></span><span class="more"></span></div>
 <div id="hudB" class="hud"><span class="head"></span><span class="more"></span></div>
+<button id="walk">WALK</button>
 <button id="auto">AUTO</button>
 <script type="module" src="/src/main.ts"></script>
 </body>
