@@ -3,22 +3,30 @@ import { subSeed } from './rng.ts';
 import { type Climate, spline } from './spline.ts';
 
 /**
- * 地形の式（試作、issue #2）。作りは Minecraft と同じ流れ、数値はすべて自分で決めたもの（docs/minecraft-worldgen.md）。
+ * 地形の式（issue #18）。Minecraft と同じつながりの木（docs/minecraft-components.md）、数値はすべて自分で決めたもの。
  *
  *   2D の値（大陸度 c・侵食度 e・ねじれ w → 峰と谷 pv）
- *     → 入れ子のスプラインで「だいたいの高さ H」「縦の伸び S（m）」「荒さ J」
- *     → 3D の密度 = (H − y) / S + 3D ノイズ      （正 = 岩）
+ *     → 入れ子のスプライン: offset（だいたいの高さ H、m）・factor（坂の強さ。ここでは逆数の「伸び」S m で持つ）・jaggedness（峰の荒さ）
+ *     → depth = (H − y) / D                       … 世界の y の坂 ＋ offset（D は坂の尺度）
+ *     → sloped = 4 × quarter_negative( factor × (depth ＋ 荒さ) ) ＋ 3D ノイズ
+ *              = 地面の上: (H − y) / S ＋ ノイズ　　地面の下: 4 (H − y) / S ＋ ノイズ
+ *     → 上下の端の slide → squeeze                （正 = 岩）
  *
- * S が大きい所ほど 3D ノイズが地面を大きく動かし、崖・張り出しが出る。
- * 高さマップ版は同じ式から「張り出しの無い地面」を作る: y = H + S × 3D ノイズ(x, H, z)。
- * 2 つの違いは「張り出しを持てるか」だけになるので、並べて比べられる。
+ * quarter_negative × 4 が「地面の下は固く（4 倍の坂）、上は柔らかく」する。ノイズは地面の上に崖・張り出しを足すが、
+ * 上へ行くほど坂に勝てなくなるので、浮く塊は地面のすぐ上にしかできず、ほぼ張り出しとつながる。
  */
 
 export const SEA_LEVEL = 0;
 /** 川の底（海面より下。谷の帯の底に海の水が入る＝Minecraft と同じ海面の川）。 */
 const RIVER = -5;
 /** 峰の荒さの振れ幅（m）。 */
-const JAG_AMP = 70;
+const JAG_AMP = 60;
+/** 世界の天井と底（slide）。飛べる高さの上限にもなる。 */
+export const WORLD_TOP = 640;
+export const WORLD_BOTTOM = -96;
+const SLIDE = 24;
+/** 3D ノイズの強さの標準。上げるほど張り出しが増える（浮く塊は少し増える）。 */
+export const NOISE_AMP = 1.5;
 
 /** 谷の帯（pv が -1 に近い所）を川へ落とし、それ以外は rest の高さ（base からの差）を通る pv のスプライン。 */
 function valley(base: number, rest: readonly [number, number][]) {
@@ -60,16 +68,16 @@ const OFFSET = spline('c', [
 /** 縦の伸び（m）。3D ノイズが地面をどれだけ動かすか。谷は小さく（川筋をきれいに）、山の峰は大きく。 */
 const STRETCH = spline('c', [
   [-0.3, 6, 0],
-  [-0.1, spline('e', [[-1, spline('pv', [[-1, 4, 0], [0, 10, 0], [1, 26, 0]]), 0], [0, 10, 0], [1, 4, 0]]), 0],
+  [-0.1, spline('e', [[-1, spline('pv', [[-1, 4, 0], [0, 12, 0], [1, 30, 0]]), 0], [0, 10, 0], [1, 4, 0]]), 0],
   [
     0.2,
     spline('e', [
-      [-1, spline('pv', [[-1, 5, 0], [0, 22, 0], [1, 55, 0]]), 0],
-      [-0.4, spline('pv', [[-1, 5, 0], [1, 30, 0]]), 0],
-      [0, 14, 0],
-      [0.25, 8, 0],
-      [0.4, 8, 0],
-      [1, 4, 0],
+      [-1, spline('pv', [[-1, 6, 0], [0, 40, 0], [1, 90, 0]]), 0],
+      [-0.4, spline('pv', [[-1, 6, 0], [1, 45, 0]]), 0],
+      [0, 18, 0],
+      [0.25, 10, 0],
+      [0.4, 10, 0],
+      [1, 5, 0],
     ]),
     0,
   ],
@@ -103,8 +111,12 @@ export class Terrain {
   readonly seed: number;
   private readonly cl: Climate = { c: 0, e: 0, w: 0, pv: 0 };
 
-  constructor(seed: number) {
+  /** 3D ノイズの強さ（比較用に変えられる） */
+  readonly amp: number;
+
+  constructor(seed: number, amp = NOISE_AMP) {
     this.seed = seed;
+    this.amp = amp;
     this.nC = new Perlin(subSeed(seed, 1));
     this.nE = new Perlin(subSeed(seed, 2));
     this.nW = new Perlin(subSeed(seed, 3));
@@ -132,9 +144,9 @@ export class Terrain {
     const jag = JAG.at(cl);
     let h = OFFSET.at(cl);
     if (jag > 0) {
-      // 尾根型のノイズ（1 − |n|）の 2 乗: 尖った峰の稜線
-      const r = 1 - Math.abs(fbm2(this.nJag, x / 230, z / 230, 4));
-      h += jag * JAG_AMP * r * r;
+      // jaggedness × half_negative(荒さのノイズ): 正の側だけ伸ばし、負の側は半分に（ギザギザの峰が上に伸びる）
+      const n = fbm2(this.nJag, x / 140, z / 140, 4);
+      h += jag * JAG_AMP * (n < 0 ? n * 0.5 : n) * 2;
     }
     out.h = h;
     out.s = Math.max(3, STRETCH.at(cl));
@@ -145,33 +157,63 @@ export class Terrain {
     return out;
   }
 
-  /** 3D のノイズ（-1..1 くらい）。横 110m・縦 70m の大きさ。 */
+  /** 3D のノイズ（base_3d_noise に当たる。-1..1 くらい）。縦を横より細かくして、崖と棚を作る。 */
   noise3(x: number, y: number, z: number): number {
-    return fbm3(this.n3, x / 110, y / 70, z / 110, 3);
+    return fbm3(this.n3, x / 90, y / 40, z / 90, 3) * this.amp;
   }
 
-  /** 密度（正 = 岩）。col はその (x, z) の column。 */
+  /** 地面の上下を分けない部分（sloped_cheese）。 */
+  sloped(x: number, y: number, z: number, col: Column): number {
+    const a = (col.h - y) / col.s; // factor × depth
+    return (a < 0 ? a : 4 * a) + this.noise3(x, y, z); // 4 × quarter_negative(a)
+  }
+
+  /** 密度（正 = 岩）。粗い格子の点で呼ぶ。squeeze は補間の後（finish）。 */
   density(x: number, y: number, z: number, col: Column): number {
-    return (col.h - y) / col.s + this.noise3(x, y, z);
+    let d = this.sloped(x, y, z, col);
+    // 上下の端の slide: 天井へ近づくほど空気に、底へ近づくほど岩に寄せる
+    if (y > WORLD_TOP - SLIDE) {
+      const k = Math.min(1, (y - (WORLD_TOP - SLIDE)) / SLIDE);
+      d = d + (-1 - d) * k;
+    } else if (y < WORLD_BOTTOM + SLIDE) {
+      const k = Math.min(1, (WORLD_BOTTOM + SLIDE - y) / SLIDE);
+      d = d + (1 - d) * k;
+    }
+    return d;
   }
 
   /**
-   * 3D を本気で使う版の縦の伸び（試作、#2）: 山と峰（もとの伸びが 10m を越える所）だけ最大 3 倍。川筋と平地はそのまま。
+   * 地表の高さ（一番上の岩、一覧 A10）。式から上の限りを見積もり（ノイズは最大でも伸び S × 1.3 しか持ち上げない）、
+   * 4m ずつ下りて岩に当たったら、間を 4 回二分して詰める。高さマップ版・地面に立つ・遠景に使う。
    */
-  wildStretch(col: Column): number {
-    const k = Math.min(1, Math.max(0, (col.s - 10) / 30));
-    return col.s * (1 + 2 * k * k * (3 - 2 * k));
-  }
-
-  /** 3D を本気で使う版の密度: 伸びを大きく、3D ノイズの縦の大きさを半分（35m）に → 張り出し・えぐれ・アーチ。 */
-  densityWild(x: number, y: number, z: number, col: Column): number {
-    return (col.h - y) / this.wildStretch(col) + fbm3(this.n3, x / 90, y / 35, z / 90, 3);
-  }
-
-  /** 高さマップ版の地面: 張り出しの無い、同じ式の地面。 */
   surfaceHeight(x: number, z: number, col: Column): number {
-    return col.h + col.s * this.noise3(x, col.h, z);
+    let y = Math.min(WORLD_TOP, col.h + col.s * 1.3 + 4);
+    let prev = this.density(x, y, z, col);
+    if (prev > 0) return y;
+    const floor = col.h - col.s * 0.4 - 8;
+    while (y > floor) {
+      const y2 = y - 4;
+      const d = this.density(x, y2, z, col);
+      if (d > 0) {
+        let lo = y2, hi = y;
+        for (let i = 0; i < 4; i++) {
+          const m = (lo + hi) / 2;
+          if (this.density(x, m, z, col) > 0) lo = m;
+          else hi = m;
+        }
+        return (lo + hi) / 2;
+      }
+      prev = d;
+      y = y2;
+    }
+    return floor;
   }
+}
+
+/** squeeze: [-1, 1] に挟んで x/2 − x³/24。符号は変えない（面の位置は同じ）。値を丸めて補間の偏りを抑える。 */
+export function squeeze(d: number): number {
+  const x = d < -1 ? -1 : d > 1 ? 1 : d;
+  return x / 2 - (x * x * x) / 24;
 }
 
 export const newColumn = (): Column => ({ h: 0, s: 1, t: 0, mesa: 0 });
