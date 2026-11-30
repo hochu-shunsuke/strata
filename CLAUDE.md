@@ -3,6 +3,14 @@
 全体像は `README.md`、進め方は GitHub の issue（ロードマップの issue から辿る）。
 前の 2 作で踏んだ罠は `docs/traps.md`。生成・描画・端末まわりを触る前に読むこと。
 
+## 構成
+
+- `src/gen/`: 世界を作る（裏の糸で動く。決定性の決まりを守る: docs/traps.md）。`terrain.ts` 地形の式、`chunk.ts` 面を作る、`biome.ts`・`color.ts` バイオームと地面の層、`lake.ts` 湖、`trees.ts` 木の置き方、`grassMap.ts` 草の地図
+- `src/render/`: 描く（island-maker から持ってきたものが多い。決定性の外）。空・天気・水・木・草・生き物
+- `src/audio/`: 音（island-maker から。地形への問い合わせは `terrainAdapter.ts`）
+- `src/view/`: チャンクと遠景の並べ方・操作・地面との関係。`src/ui/`: スティック
+- 見た目を確かめるときは `?hud=0&cam=x,y,z,向き,見下ろし` で決まった視点から撮る（`window.__ready` が立ったら撮ってよい）
+
 ## 守ること
 
 - 利用者への返事とコードのコメントは日本語。製品の画面の文字は英語

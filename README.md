@@ -24,4 +24,24 @@
 - `stroll`（無限の世界の最初の版）: 公開したまま凍結。動くファイルは必要になったら持ってくる
 - `island-maker`（有限の島）: 空・時刻・天気・木・草・音・画面の作りの元
 
+## 今どうなっているか（2026-12-01）
+
+- **地形**: Minecraft と同じ形の式（入れ子のスプライン → 密度 → quarter_negative ほか）に、侵食の模様（傾きで細部を弱める fBm）。近くは 3D の密度（張り出しあり、surface nets）、遠くは地表の高さで 10km 先まで
+- **水**: 海と、谷の帯の底に入る海面の川。区画ごとの湖
+- **バイオームと地面の層**: 10 種類。条件を順に見て地面の色を決める
+- **見た目**: 空・時刻・天気・水・木・草・音・生き物（island-maker から）
+- **操作**: 飛ぶ（WASD・Shift / W 2 回でダッシュ）・歩く（F）・AUTO。スマホは左下のスティック
+
+## 動かす
+
+```bash
+npm install
+npm run dev   # http://localhost:5173（LAN にも出る）
+npm run ci    # 型・ビルド・決定性のテスト
+```
+
+URL: `#合言葉`（世界）、`?hour=` 始めの時刻、`?weather=clear|mist|fog|windy`、`?cam=x,y,z,向き,見下ろし`（撮影用）、`?a=height&b=3d`（高さマップと 3D を並べる）
+
+資料: `docs/minecraft-worldgen.md`（Minecraft の作り）・`docs/minecraft-components.md`（部品の一覧と扱い）・`docs/traps.md`（踏んだ罠）
+
 進め方と課題は GitHub の issue にある。
