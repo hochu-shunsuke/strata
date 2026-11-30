@@ -1,0 +1,9 @@
+node_modules/
+dist/
+shots/
+.wrangler/
+.DS_Store
+*.log
+
+# 方向性の考えを書き留める場所。外に出さない。
+.claude/
