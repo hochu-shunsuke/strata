@@ -1,5 +1,6 @@
 import { type ClimateAt, colorAt } from './color.ts';
 import type { Noised3 } from './noise.ts';
+import { placeTrees } from './trees.ts';
 import { type Column, type Terrain, newColumn, squeeze } from './terrain.ts';
 
 /**
@@ -23,7 +24,11 @@ export interface ChunkMesh {
   /** 湖の水面（無ければ空） */
   waterPositions: Float32Array;
   waterIndices: Uint32Array;
+  /** 木（gen/trees.ts の TREE_STRIDE ずつ。近くのチャンクだけ） */
+  trees: Float32Array;
 }
+/** 木の無いチャンク（毎回新しく作る: 裏の糸から送ると中身が手放され、使い回すと 2 回目の送信で落ちる） */
+const noTrees = () => new Float32Array(0);
 
 /**
  * 湖の水面: 升目の 4 隅が同じ湖の円の中で、どこかの隅の地面が水面より下なら、水面の高さに四角を出す。
@@ -142,7 +147,17 @@ export function buildFar(t: Terrain, level: number, tx: number, tz: number): Chu
       indices[n++] = a; indices[n++] = c; indices[n++] = b;
       indices[n++] = b; indices[n++] = c; indices[n++] = d;
     }
-  return { positions, normals, colors, indices, ...lakeWater(lk, h, FN, step, 0, 0, P, 1) };
+  // 遠景の段 1（2.6km まで）にも木（写真の板）を 16m の升目で置く。森が近くのチャンクの縁で円く途切れないように
+  let trees: Float32Array = noTrees();
+  if (level === 1) {
+    const near = (lx: number, lz: number) => Math.min(P - 1, Math.max(0, Math.round(lz / step) + 1)) * P + Math.min(P - 1, Math.max(0, Math.round(lx / step) + 1));
+    trees = placeTrees(t, tx, tz, size, (lx, lz) => clim[near(lx, lz)], (lx, lz) => {
+      const k = near(lx, lz);
+      const gx = (h[Math.min(k + 1, h.length - 1)] - h[Math.max(k - 1, 0)]) / (2 * step), gz = (h[Math.min(k + P, h.length - 1)] - h[Math.max(k - P, 0)]) / (2 * step);
+      return Math.sqrt(gx * gx + gz * gz);
+    }, 16);
+  }
+  return { positions, normals, colors, indices, trees, ...lakeWater(lk, h, FN, step, 0, 0, P, 1) };
 }
 
 // ---------- 高さマップ ----------
@@ -200,7 +215,7 @@ function buildHeight(t: Terrain, cx: number, cz: number): ChunkMesh {
     lk[k] = cols[k].lake;
     hh[k] = hc[k];
   }
-  return { positions, normals, colors, indices, ...lakeWater(lk, hh, 16, CXZ, 0, 0, 19, 1) };
+  return { positions, normals, colors, indices, trees: noTrees(), ...lakeWater(lk, hh, 16, CXZ, 0, 0, 19, 1) };
 }
 
 // ---------- 3D の密度（surface nets） ----------
@@ -336,7 +351,13 @@ function build3d(t: Terrain, cx: number, cz: number): ChunkMesh {
     lk[k] = cols[k].lake;
     hh[k] = cols[k].h;
   }
+  const cl2: ClimateAt = { t: 0, hum: 0, c: 0, e: 0 };
+  const trees = placeTrees(t, cx, cz, CHUNK, (lx, lz) => climateAt(cols, lx, lz, cl2), (lx, lz) => {
+    const g = hsAt(cols, lx, lz);
+    return Math.sqrt(g.hx * g.hx + g.hz * g.hz);
+  });
   return {
+    trees,
     ...lakeWater(lk, hh, 16, CXZ, 0, 0, 19, 1),
     positions: new Float32Array(pos),
     normals: new Float32Array(nor),

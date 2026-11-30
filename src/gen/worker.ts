@@ -32,5 +32,5 @@ self.onmessage = (e: MessageEvent<Job>) => {
   }
   const m = j.mode === 'far' ? buildFar(terrain, j.level, j.cx, j.cz) : buildChunk(terrain, j.mode, j.cx, j.cz);
   const ms = performance.now() - t0;
-  (self as unknown as Worker).postMessage({ id: j.id, ms, ...m }, [m.positions.buffer, m.normals.buffer, m.colors.buffer, m.indices.buffer, m.waterPositions.buffer, m.waterIndices.buffer]);
+  (self as unknown as Worker).postMessage({ id: j.id, ms, ...m }, [m.positions.buffer, m.normals.buffer, m.colors.buffer, m.indices.buffer, m.waterPositions.buffer, m.waterIndices.buffer, m.trees.buffer]);
 };

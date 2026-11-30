@@ -90,6 +90,16 @@ const sstep = (a: number, b: number, x: number) => {
   return t * t * (3 - 2 * t);
 };
 
+/**
+ * その点のバイオーム。境を入り組ませるため、気温と湿り気を数百 m の揺らぎでずらしてから選ぶ
+ * （大きく滑らかな値だけだと、境が長い直線に見えた）。地面の色と木の置き方で同じものを使う。
+ */
+export function biomeAt(x: number, z: number, cl: ClimateAt, out: BiomePick): BiomePick {
+  const jt = tint.noise2(x / 380 + 11.3, z / 380) * 0.12 + tint.noise2(x / 95, z / 95 - 4.1) * 0.05;
+  const jh = tint.noise2(x / 420 - 7.7, z / 420 + 3.3) * 0.14 + tint.noise2(x / 110 + 2.2, z / 110) * 0.05;
+  return pickBiome(cl.t + jt, cl.hum + jh, cl.c, cl.e, out);
+}
+
 export interface ClimateAt {
   t: number;
   hum: number;
@@ -143,10 +153,7 @@ function layered(seed: number, bi: Biome, y: number, ny: number, cl: ClimateAt, 
 export function colorAt(seed: number, x: number, y: number, z: number, ny: number, cl: ClimateAt, out: Float32Array, o: number): void {
   const n1 = tint.noise2(x / 140 + (seed & 255), z / 140);
   const n2 = tint.noise2(x / 23, z / 23 + y / 17);
-  // 境を入り組ませる: 気温と湿り気を数百 m の揺らぎでずらしてから選ぶ（大きく滑らかな値だけだと、境が長い直線に見えた）
-  const jt = tint.noise2(x / 380 + 11.3, z / 380) * 0.12 + tint.noise2(x / 95, z / 95 - 4.1) * 0.05;
-  const jh = tint.noise2(x / 420 - 7.7, z / 420 + 3.3) * 0.14 + tint.noise2(x / 110 + 2.2, z / 110) * 0.05;
-  pickBiome(cl.t + jt, cl.hum + jh, cl.c, cl.e, pick);
+  biomeAt(x, z, cl, pick);
   // 張り出しの下（天井）: 暗い岩
   if (ny < -0.15) {
     out[o] = DARK_ROCK[0];
