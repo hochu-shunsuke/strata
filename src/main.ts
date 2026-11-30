@@ -3,6 +3,8 @@ import type { Mode } from './gen/chunk.ts';
 import { seedFromString } from './gen/rng.ts';
 import { NOISE_AMP, Terrain, newColumn } from './gen/terrain.ts';
 import { ChunkField, WorkerPool, farMaterial } from './view/chunks.ts';
+import { MORNING, Sky } from './render/sky.ts';
+import { type WeatherKind, WeatherCycle } from './render/weatherCycle.ts';
 import { FlyControls } from './view/controls.ts';
 
 /**
@@ -22,6 +24,9 @@ const amp = Number(q.get('amp')) || NOISE_AMP;
 const split = modeB !== '';
 
 const renderer = new THREE.WebGLRenderer({ antialias: true });
+// 空・霧・光は island-maker と同じ作り（render/sky.ts）。色の仕上げも同じ（ACES）
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.05;
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 renderer.setSize(innerWidth, innerHeight);
 renderer.setScissorTest(true);
@@ -49,7 +54,16 @@ if (q.get('at') !== 'origin' && !q.get('cam')) {
     }
 }
 
-const SKY = new THREE.Color(0x9fc3df);
+/** 霧の濃さ（FogExp2）。10km 先で空に溶け、2km で 1 割ほど霞む。高く飛ぶほど薄く（下の updateFog）。 */
+const FOG = 0.00019;
+/** 1 日の長さ（秒）。?hour= で始めの時刻（既定 9 時）、?day= で 1 日の秒数。 */
+const DAY_SECONDS = Number(q.get('day')) || 3600;
+let hour = q.has('hour') ? Number(q.get('hour')) : 9;
+const weather = new WeatherCycle(seed);
+if (q.get('weather')) {
+  weather.manual = true;
+  weather.choose(q.get('weather') as WeatherKind);
+}
 const nearMaterial = new THREE.MeshLambertMaterial({ vertexColors: true });
 /** 海と湖の水面（同じ材質: 別々に作るといつか色や描く順がずれる。docs/traps.md） */
 const WATER = { color: 0x2f6f95, transparent: true, opacity: 0.82 };
@@ -62,13 +76,9 @@ camera.far = viewDistance * 1.2;
 
 function makeScene(mode: Mode) {
   const scene = new THREE.Scene();
-  scene.background = SKY;
-  // 霧: 近くは澄ませ、遠くの山を空気の色に溶かす
-  scene.fog = split ? new THREE.Fog(SKY, nearRadius * 0.45, nearRadius * 0.98) : new THREE.Fog(SKY, 1200, FAR2 * 0.95);
-  scene.add(new THREE.HemisphereLight(0xcfe2f3, 0x4a4436, 1.1));
-  const sun = new THREE.DirectionalLight(0xfff1dc, 2.2);
-  sun.position.set(-0.5, 0.8, 0.35);
-  scene.add(sun);
+  // 空のドーム・太陽と環境の光・高さで濃くなる霧（FogExp2）
+  const sky = new Sky(scene, MORNING, seed);
+  const fog = scene.fog as THREE.FogExp2;
   const sea = new THREE.Mesh(
     new THREE.PlaneGeometry(viewDistance * 2.4, viewDistance * 2.4).rotateX(-Math.PI / 2),
     waterMaterial,
@@ -84,7 +94,7 @@ function makeScene(mode: Mode) {
     fields.push(f1, f2);
   }
   for (const f of fields) scene.add(f.group);
-  return { scene, fields, sea, mode };
+  return { scene, fields, sea, mode, sky, fog };
 }
 
 const sides = [makeScene(modeA)];
@@ -129,12 +139,19 @@ function frame(now: number) {
   worst = Math.max(worst, now - last);
   last = now;
   controls.update(dt);
+  hour = (hour + (dt * 24) / DAY_SECONDS) % 24;
+  weather.update(dt, hour);
   if (walkBtn) walkBtn.textContent = controls.walking ? 'FLY' : 'WALK';
   const w = innerWidth, h = innerHeight;
   const half = split ? Math.floor(w / 2) : w;
   camera.aspect = half / h;
   camera.updateProjectionMatrix();
   sides.forEach((s, i) => {
+    const tm = s.sky.setTime(hour, s.fog);
+    // 高く飛ぶほど霧を薄く（高度 600m で半分）。split（遠景なし）は近くの半径で溶かす
+    const clear = THREE.MathUtils.smoothstep(camera.position.y, 60, 600);
+    s.fog.density = (split ? 2.2 / nearRadius : FOG * THREE.MathUtils.lerp(1, 0.5, clear)) * tm.fog;
+    s.sky.update(camera, now / 1000);
     for (const f of s.fields) f.update(camera.position);
     // 海の板は 400m 刻みで追う（docs/traps.md）
     s.sea.position.set(Math.round(camera.position.x / 400) * 400, 0, Math.round(camera.position.z / 400) * 400);
@@ -165,7 +182,7 @@ function frame(now: number) {
       // 閉じた札は 1 行だけ
       hud[i]!.querySelector('.head')!.textContent = `${fps.toFixed(0)} fps · ${(tris / 1e6).toFixed(1)}M${split ? ' · ' + mode : ''}`;
       hud[i]!.querySelector('.more')!.textContent =
-        `${lines.join('\n')}\nworst ${worst.toFixed(0)} ms · ready ${readyMs ? (readyMs / 1000).toFixed(1) + 's' : '…'}\n${seedText} · amp ${amp}\n${p.x.toFixed(0)}, ${p.y.toFixed(0)}, ${p.z.toFixed(0)}`;
+        `${lines.join('\n')}\nworst ${worst.toFixed(0)} ms · ready ${readyMs ? (readyMs / 1000).toFixed(1) + 's' : '…'}\n${seedText} · amp ${amp} · ${Math.floor(hour)}:${String(Math.floor((hour % 1) * 60)).padStart(2, '0')} ${weather.kind}\n${p.x.toFixed(0)}, ${p.y.toFixed(0)}, ${p.z.toFixed(0)}`;
     });
     worst = 0;
   }
