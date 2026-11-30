@@ -9,11 +9,15 @@ import { mulberry32 } from './rng.ts';
  * 見た目だけの層なので、決定性の決まりの外（Math.pow も使う）。色はリアル寄り（空撮の写真の色を目安に）。
  */
 type RGB = [number, number, number];
-const lin = (hex: number): RGB => [
-  Math.pow(((hex >> 16) & 255) / 255, 2.2),
-  Math.pow(((hex >> 8) & 255) / 255, 2.2),
-  Math.pow((hex & 255) / 255, 2.2),
-];
+/**
+ * sRGB の色 → 線形。空と光を island-maker と同じにしたら（太陽 4.2・ACES）、草が蛍光色に見えたので、
+ * 全部の色を 2 割くすませ（灰色へ寄せ）、3 割暗くする（実際の地面の反射率に近づける）。
+ */
+const lin = (hex: number): RGB => {
+  const c = [((hex >> 16) & 255) / 255, ((hex >> 8) & 255) / 255, (hex & 255) / 255].map((v) => Math.pow(v, 2.2));
+  const g = c[0] * 0.3 + c[1] * 0.55 + c[2] * 0.15;
+  return c.map((v) => (v + (g - v) * 0.2) * 0.7) as RGB;
+};
 
 /** バイオームごとの地面と岩の色。 */
 const GROUND: Record<Biome, RGB> = {
