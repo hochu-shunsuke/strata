@@ -155,6 +155,19 @@ export class Terrain {
     return (col.h - y) / col.s + this.noise3(x, y, z);
   }
 
+  /**
+   * 3D を本気で使う版の縦の伸び（試作、#2）: 山と峰（もとの伸びが 10m を越える所）だけ最大 3 倍。川筋と平地はそのまま。
+   */
+  wildStretch(col: Column): number {
+    const k = Math.min(1, Math.max(0, (col.s - 10) / 30));
+    return col.s * (1 + 2 * k * k * (3 - 2 * k));
+  }
+
+  /** 3D を本気で使う版の密度: 伸びを大きく、3D ノイズの縦の大きさを半分（35m）に → 張り出し・えぐれ・アーチ。 */
+  densityWild(x: number, y: number, z: number, col: Column): number {
+    return (col.h - y) / this.wildStretch(col) + fbm3(this.n3, x / 90, y / 35, z / 90, 3);
+  }
+
   /** 高さマップ版の地面: 張り出しの無い、同じ式の地面。 */
   surfaceHeight(x: number, z: number, col: Column): number {
     return col.h + col.s * this.noise3(x, col.h, z);
