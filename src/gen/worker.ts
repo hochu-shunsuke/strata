@@ -10,11 +10,12 @@ export interface Job {
   mode: Mode;
   cx: number;
   cz: number;
+  amp: number;
 }
 
 self.onmessage = (e: MessageEvent<Job>) => {
   const j = e.data;
-  if (!terrain || terrain.seed !== j.seed) terrain = new Terrain(j.seed);
+  if (!terrain || terrain.seed !== j.seed || terrain.amp !== j.amp) terrain = new Terrain(j.seed, j.amp);
   const t0 = performance.now();
   const m = buildChunk(terrain, j.mode, j.cx, j.cz);
   const ms = performance.now() - t0;

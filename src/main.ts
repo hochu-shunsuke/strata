@@ -1,20 +1,22 @@
 import * as THREE from 'three';
 import type { Mode } from './gen/chunk.ts';
 import { seedFromString } from './gen/rng.ts';
-import { Terrain, newColumn } from './gen/terrain.ts';
+import { NOISE_AMP, Terrain, newColumn } from './gen/terrain.ts';
 import { ChunkField, WorkerPool } from './view/chunks.ts';
 import { FlyControls } from './view/controls.ts';
 
 /**
  * 試作（issue #2・#11）: 同じ地形の式を、左は高さマップ・右は 3D の密度で描いて並べる。
- * URL: #seed  ?a=height&b=wild（height / 3d / wild。片方だけなら ?a=wild&b=）  ?r=半径（チャンク数）
+ * URL: #seed  ?a=height&b=3d（片方だけなら ?a=3d&b=）  ?r=半径（チャンク数）  ?amp=3D ノイズの強さ
  */
 const q = new URLSearchParams(location.search);
 const seedText = location.hash.slice(1) || 'strata';
 const seed = seedFromString(seedText);
 const modeA = (q.get('a') ?? 'height') as Mode;
-const modeB = (q.has('b') ? q.get('b') : 'wild') as Mode | '';
+const modeB = (q.has('b') ? q.get('b') : '3d') as Mode | '';
 const radius = Number(q.get('r')) || 10;
+/** 3D ノイズの強さ（?amp=1 / 1.5 / 2）。張り出しの量を比べる用。 */
+const amp = Number(q.get('amp')) || NOISE_AMP;
 const split = modeB !== '';
 
 const renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -25,7 +27,7 @@ document.body.prepend(renderer.domElement);
 if (!split) document.getElementById('divider')!.remove();
 
 const camera = new THREE.PerspectiveCamera(60, 1, 0.5, radius * 64 * 1.2);
-const terrain = new Terrain(seed);
+const terrain = new Terrain(seed, amp);
 const col = newColumn();
 const h0 = terrain.surfaceHeight(0, 0, terrain.column(0, 0, col));
 camera.position.set(0, Math.max(h0, 0) + 140, 0);
@@ -36,7 +38,7 @@ if (q.get('at') !== 'origin') {
     for (let a = 0; a < 6.283; a += 160 / Math.max(160, r)) {
       const x = Math.round(r * Math.cos(a)), z = Math.round(r * Math.sin(a));
       const c = terrain.column(x, z, col);
-      if (c.s > 45 && c.h > 120) {
+      if (c.s > 60 && c.h > 120) {
         // 山の 260m 南、少し上から北を見る
         camera.position.set(x, c.h + 60, z + 260);
         startYaw = 0;
@@ -63,7 +65,7 @@ function makeScene(mode: Mode) {
   );
   sea.renderOrder = 1;
   scene.add(sea);
-  const field = new ChunkField(pool, seed, mode, radius, material);
+  const field = new ChunkField(pool, seed, amp, mode, radius, material);
   scene.add(field.group);
   return { scene, field, sea, mode };
 }
@@ -110,14 +112,14 @@ function frame(now: number) {
     sides.forEach((s, i) => {
       const f = s.field;
       hud[i].textContent =
-        `${s.mode === 'height' ? 'HEIGHTMAP' : s.mode === '3d' ? '3D DENSITY' : '3D WILD'}\n` +
+        `${s.mode === 'height' ? 'HEIGHTMAP (top surface)' : '3D DENSITY'}\n` +
         `chunk  ${f.avgMs.toFixed(1)} ms\n` +
         `full   ${f.firstFullMs ? (f.firstFullMs / 1000).toFixed(1) + ' s' : '…'}\n` +
         `chunks ${f.count}\n` +
         `tris   ${(f.tris / 1e6).toFixed(2)} M`;
     });
     const p = camera.position;
-    fpsEl.textContent = `${fps.toFixed(0)} fps · worst ${worst.toFixed(0)} ms · queue ${pool.busy} · seed ${seedText} · ${p.x.toFixed(0)}, ${p.y.toFixed(0)}, ${p.z.toFixed(0)}`;
+    fpsEl.textContent = `${fps.toFixed(0)} fps · worst ${worst.toFixed(0)} ms · queue ${pool.busy} · seed ${seedText} · amp ${amp} · ${p.x.toFixed(0)}, ${p.y.toFixed(0)}, ${p.z.toFixed(0)}`;
     worst = 0;
   }
   requestAnimationFrame(frame);

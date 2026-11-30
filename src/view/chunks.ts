@@ -72,12 +72,14 @@ export class ChunkField {
   private readonly start = performance.now();
   private readonly pool: WorkerPool;
   private readonly seed: number;
+  private readonly amp: number;
   readonly mode: Mode;
   private readonly radius: number;
 
-  constructor(pool: WorkerPool, seed: number, mode: Mode, radius: number, material: THREE.Material) {
+  constructor(pool: WorkerPool, seed: number, amp: number, mode: Mode, radius: number, material: THREE.Material) {
     this.pool = pool;
     this.seed = seed;
+    this.amp = amp;
     this.mode = mode;
     this.radius = radius;
     this.material = material;
@@ -115,14 +117,14 @@ export class ChunkField {
       }
       this.chunks.delete(k);
     }
-    this.pool.clearQueue((j) => j.mode === this.mode && j.seed === this.seed && !want.has(`${j.cx},${j.cz}`));
+    this.pool.clearQueue((j) => j.mode === this.mode && j.seed === this.seed && j.amp === this.amp && !want.has(`${j.cx},${j.cz}`));
     if (!this.firstFullMs && order.length === 0 && ![...this.chunks.values()].includes('pending')) this.firstFullMs = performance.now() - this.start;
     order.sort((a, b) => a[0] - b[0]);
     // 一度に積みすぎない（近い所から順に）
     for (const [, cx, cz] of order.slice(0, 64)) {
       const key = `${cx},${cz}`;
       this.chunks.set(key, 'pending');
-      this.pool.submit({ seed: this.seed, mode: this.mode, cx, cz }, (r) => {
+      this.pool.submit({ seed: this.seed, amp: this.amp, mode: this.mode, cx, cz }, (r) => {
         if (this.chunks.get(key) !== 'pending') return;
         this.times.push(r.ms);
         if (this.times.length > 200) this.times.shift();

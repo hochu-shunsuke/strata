@@ -1,5 +1,5 @@
 import { colorAt } from './color.ts';
-import { type Column, type Terrain, newColumn } from './terrain.ts';
+import { type Column, type Terrain, newColumn, squeeze } from './terrain.ts';
 
 /**
  * 1 チャンク（64m 四方）の面を作る。高さマップ版と 3D 版（surface nets）。
@@ -12,7 +12,7 @@ const N = CHUNK / V; // 32
 const CXZ = 4; // 格子（横）
 const CY = 8; // 格子（縦）
 
-export type Mode = 'height' | '3d' | 'wild';
+export type Mode = 'height' | '3d';
 
 export interface ChunkMesh {
   positions: Float32Array;
@@ -29,7 +29,7 @@ function corners(t: Terrain, x0: number, z0: number): Column[] {
 }
 
 export function buildChunk(t: Terrain, mode: Mode, cx: number, cz: number): ChunkMesh {
-  return mode === 'height' ? buildHeight(t, cx, cz) : build3d(t, cx, cz, mode === 'wild');
+  return mode === 'height' ? buildHeight(t, cx, cz) : build3d(t, cx, cz);
 }
 
 // ---------- 高さマップ ----------
@@ -87,15 +87,14 @@ function buildHeight(t: Terrain, cx: number, cz: number): ChunkMesh {
 
 // ---------- 3D の密度（surface nets） ----------
 
-function build3d(t: Terrain, cx: number, cz: number, wild: boolean): ChunkMesh {
+function build3d(t: Terrain, cx: number, cz: number): ChunkMesh {
   const x0 = cx * CHUNK, z0 = cz * CHUNK;
   const cols = corners(t, x0, z0);
-  // 縦の範囲: 地面は h ± 2.5S の中にある（3D ノイズは ±1 程度）。格子に揃える。
+  // 縦の範囲: ノイズは地面を上へ最大 S×1.3、下へ S×0.33 しか動かさない（地面の下は坂が 4 倍）。格子に揃える。
   let lo = Infinity, hi = -Infinity;
   for (const c of cols) {
-    const s = wild ? t.wildStretch(c) : c.s;
-    lo = Math.min(lo, c.h - 2.5 * s);
-    hi = Math.max(hi, c.h + 2.5 * s);
+    lo = Math.min(lo, c.h - 0.4 * c.s - 4);
+    hi = Math.max(hi, c.h + 1.3 * c.s + 4);
   }
   const ymin = Math.floor(lo / CY) * CY - CY;
   const ymax = Math.ceil(hi / CY) * CY + CY;
@@ -106,7 +105,7 @@ function build3d(t: Terrain, cx: number, cz: number, wild: boolean): ChunkMesh {
     for (let i = 0; i < 19; i++) {
       const col = cols[j * 19 + i];
       const x = x0 - 4 + i * CXZ, z = z0 - 4 + j * CXZ;
-      for (let k = 0; k < NYC; k++) dc[(k * 19 + j) * 19 + i] = wild ? t.densityWild(x, ymin + k * CY, z, col) : t.density(x, ymin + k * CY, z, col);
+      for (let k = 0; k < NYC; k++) dc[(k * 19 + j) * 19 + i] = t.density(x, ymin + k * CY, z, col);
     }
   // 2m の点（p = 0..N+4、x = x0 + (p-2)*2）へ三線形補間
   const P = N + 5;
@@ -128,7 +127,7 @@ function build3d(t: Terrain, cx: number, cz: number, wild: boolean): ChunkMesh {
         const c10 = dc[a1] + (dc[a1 + 1] - dc[a1]) * u;
         const c11 = dc[a1 + 19] + (dc[a1 + 20] - dc[a1 + 19]) * u;
         const lower = c00 + (c01 - c00) * v, upper = c10 + (c11 - c10) * v;
-        d[idx(p, q, r)] = lower + (upper - lower) * w;
+        d[idx(p, q, r)] = squeeze(lower + (upper - lower) * w);
       }
     }
   }

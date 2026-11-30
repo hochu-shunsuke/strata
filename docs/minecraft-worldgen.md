@@ -4,6 +4,8 @@ issue #1。minecraft.wiki（2026-12 時点、Java Edition 26.3）を読んでま
 **計算の考え方だけを書く。ゲームデータの数値（スプラインの点・ノイズの設定）は写さない。**
 確かさ: 印なし＝wiki の本文で確認／〔推〕＝要約や記憶に頼った所で、試作で確かめる。
 
+> 2026-12-01 追記: 元データの構造を読んで〔推〕の所を確かめた。式の木の正確な形と、部品ごとの扱いは `docs/minecraft-components.md` にある（offset・factor・jaggedness の 3 本のスプラインは本当だった。浮く塊を抑えているのは quarter_negative × 4 と世界の y の坂）。
+
 資料: [Noise router](https://minecraft.wiki/w/Noise_router) ・ [Density function](https://minecraft.wiki/w/Density_function) ・
 [Noise settings](https://minecraft.wiki/w/Noise_settings) ・ [World generation](https://minecraft.wiki/w/World_generation) ・
 [Cave（帯水層を含む）](https://minecraft.wiki/w/Cave)
