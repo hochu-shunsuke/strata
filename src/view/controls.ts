@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 
-/** 飛ぶカメラ（試作用）。ドラッグで見回し、WASD で進む。AUTO は前へ飛び続ける（スマホで重さを測る用）。 */
+/** 飛ぶカメラ（試作用）。ドラッグで見回し、WASD で進む。Shift か W 2 回でダッシュ。AUTO は前へ飛び続ける（スマホで重さを測る用）。 */
 export class FlyControls {
   yaw = 0;
   pitch = -0.25;
@@ -8,12 +8,28 @@ export class FlyControls {
   private readonly keys = new Set<string>();
   private readonly camera: THREE.PerspectiveCamera;
   private drag: { x: number; y: number; id: number } | null = null;
+  private dash = false;
+  private lastW = -1e9;
 
   constructor(camera: THREE.PerspectiveCamera, el: HTMLElement) {
     this.camera = camera;
-    addEventListener('keydown', (e) => this.keys.add(e.code));
-    addEventListener('keyup', (e) => this.keys.delete(e.code));
-    addEventListener('blur', () => this.keys.clear());
+    addEventListener('keydown', (e) => {
+      // W を 2 回続けて押すと、離すまでダッシュ
+      if (e.code === 'KeyW' && !e.repeat) {
+        const now = performance.now();
+        if (now - this.lastW < 300) this.dash = true;
+        this.lastW = now;
+      }
+      this.keys.add(e.code);
+    });
+    addEventListener('keyup', (e) => {
+      if (e.code === 'KeyW') this.dash = false;
+      this.keys.delete(e.code);
+    });
+    addEventListener('blur', () => {
+      this.keys.clear();
+      this.dash = false;
+    });
     el.addEventListener('pointerdown', (e) => {
       this.drag = { x: e.clientX, y: e.clientY, id: e.pointerId };
       el.setPointerCapture(e.pointerId);
@@ -31,7 +47,8 @@ export class FlyControls {
 
   update(dt: number): void {
     const k = this.keys;
-    const speed = k.has('ShiftLeft') || k.has('ShiftRight') ? 160 : 45;
+    // 通常 67.5 m/s、Shift か W 2 回でダッシュ 240 m/s
+    const speed = k.has('ShiftLeft') || k.has('ShiftRight') || this.dash ? 240 : 67.5;
     const fwd = new THREE.Vector3(-Math.sin(this.yaw) * Math.cos(this.pitch), Math.sin(this.pitch), -Math.cos(this.yaw) * Math.cos(this.pitch));
     const right = new THREE.Vector3(Math.cos(this.yaw), 0, -Math.sin(this.yaw));
     const move = new THREE.Vector3();
