@@ -14,6 +14,8 @@ export class FlyControls {
   pitch = -0.25;
   auto = false;
   walking = false;
+  /** タッチのスティック（-1..1。x = 右、y = 前）と、外周まで倒したか */
+  readonly stick = { x: 0, y: 0, boost: false };
   private vy = 0;
   private readonly terrain: Terrain;
   private readonly keys = new Set<string>();
@@ -87,9 +89,10 @@ export class FlyControls {
       if (k.has('KeyS')) move.sub(flat);
       if (k.has('KeyD')) move.add(right);
       if (k.has('KeyA')) move.sub(right);
-      const speed = k.has('ShiftLeft') || k.has('ShiftRight') || this.dash ? 10 : 5;
+      move.addScaledVector(flat, this.stick.y).addScaledVector(right, this.stick.x);
+      const speed = k.has('ShiftLeft') || k.has('ShiftRight') || this.dash || this.stick.boost ? 10 : 5;
       if (move.lengthSq() > 0) {
-        move.normalize().multiplyScalar(speed * dt);
+        move.multiplyScalar((speed * dt) / Math.max(1, move.length()));
         // 胸の高さが岩に当たる所へは進まない（壁・張り出しの奥）
         if (!inRock(this.terrain, p.x + move.x, p.y - 0.5, p.z + move.z)) {
           p.x += move.x;
@@ -106,8 +109,9 @@ export class FlyControls {
         this.vy = 0;
       }
     } else {
-      const speed = k.has('ShiftLeft') || k.has('ShiftRight') || this.dash ? 240 : 67.5;
+      const speed = k.has('ShiftLeft') || k.has('ShiftRight') || this.dash || this.stick.boost ? 240 : 67.5;
       const move = new THREE.Vector3();
+      move.addScaledVector(fwd, this.stick.y).addScaledVector(right, this.stick.x);
       if (k.has('KeyW') || this.auto) move.add(fwd);
       if (k.has('KeyS')) move.sub(fwd);
       if (k.has('KeyD')) move.add(right);
@@ -121,7 +125,7 @@ export class FlyControls {
         for (let d = 0; d <= 400; d += 50) top = Math.max(top, topSurface(this.terrain, p.x + fwd.x * d, p.z + fwd.z * d));
         p.y += (top + 90 - p.y) * Math.min(1, dt * 0.8);
       }
-      if (move.lengthSq() > 0) p.addScaledVector(move.normalize(), speed * dt);
+      if (move.lengthSq() > 0) p.addScaledVector(move, (speed * dt) / Math.max(1, move.length()));
       // 岩の中に入ったら上へ押し出す
       for (let i = 0; i < 40 && inRock(this.terrain, p.x, p.y, p.z); i++) p.y += 2;
     }

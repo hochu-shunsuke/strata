@@ -3,9 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>strata — prototype</title>
+<title>strata</title>
+<meta name="description" content="An endless world, grown from a seed. Fly over it, land anywhere, walk — in your browser.">
 <style>
-  html, body { margin: 0; height: 100%; overflow: hidden; background: #9fc3df; font: 11px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; color: #fff; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #86a3b8; font: 11px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; color: #fff; -webkit-tap-highlight-color: transparent; }
   canvas { display: block; touch-action: none; }
   /* 計測は小さな札 1 枚に。押すと詳しく開く（画面を覆わない） */
   .hud { position: fixed; top: max(6px, env(safe-area-inset-top)); padding: 3px 7px; background: rgba(10,20,30,.35); border-radius: 5px; white-space: pre; cursor: pointer; user-select: none; -webkit-user-select: none; }
@@ -13,17 +14,51 @@
   .hud .more { display: none; }
   .hud.open .more { display: block; }
   #divider { position: fixed; top: 0; bottom: 0; left: 50%; width: 2px; background: rgba(255,255,255,.7); pointer-events: none; }
-  #walk { right: calc(max(6px, env(safe-area-inset-right)) + 58px); }
-  #auto { right: max(6px, env(safe-area-inset-right)); }
-  #auto, #walk { position: fixed; bottom: max(6px, env(safe-area-inset-bottom)); background: rgba(10,20,30,.45); color: #fff; border: 1px solid #fff6; border-radius: 5px; padding: 5px 9px; font: inherit; }
+  .btn { position: fixed; bottom: max(10px, env(safe-area-inset-bottom)); background: rgba(10,20,30,.45); color: #fff; border: 1px solid #fff6; border-radius: 6px; padding: 7px 11px; font: 600 11px/1 ui-sans-serif, system-ui, sans-serif; letter-spacing: .12em; }
+  #walk { right: calc(max(10px, env(safe-area-inset-right)) + 66px); }
+  #auto { right: max(10px, env(safe-area-inset-right)); }
+  /* ホーム: 左下に名前と入口。後ろは自動で飛ぶ景色のまま（幕を掛けない） */
+  #home { position: fixed; left: max(22px, env(safe-area-inset-left)); bottom: max(26px, env(safe-area-inset-bottom)); max-width: 420px; font: 14px/1.5 ui-sans-serif, system-ui, sans-serif; text-shadow: 0 1px 8px rgba(0,0,0,.35); }
+  /* 雪や雲の上でも読めるよう、左下だけ薄く暗くする（幕は掛けない） */
+  #home { z-index: 1; }
+  #home::before { content: ''; position: fixed; left: 0; bottom: 0; width: min(760px, 100vw); height: 360px; background: radial-gradient(ellipse at 0% 100%, rgba(10,20,30,.5), rgba(10,20,30,0) 70%); pointer-events: none; z-index: -1; }
+  #home h1 { margin: 0 0 4px; font: 300 56px/1 ui-sans-serif, system-ui, sans-serif; letter-spacing: .04em; }
+  #home p { margin: 0 0 16px; opacity: .92; }
+  #home .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  #home button { pointer-events: auto; border-radius: 999px; font: 600 12px/1 ui-sans-serif, system-ui, sans-serif; letter-spacing: .16em; cursor: pointer; }
+  #enter { background: #fff; color: #1c2b36; border: 0; padding: 13px 26px; }
+  #home .seed { display: flex; align-items: center; gap: 6px; background: rgba(10,20,30,.35); border: 1px solid #fff5; border-radius: 999px; padding: 4px 4px 4px 12px; }
+  #home .seed span { font: 600 10px/1 ui-sans-serif, system-ui, sans-serif; letter-spacing: .16em; opacity: .8; }
+  #home input { width: 110px; background: transparent; border: 0; color: #fff; font: 13px/1 ui-monospace, Menlo, monospace; outline: none; }
+  #newseed { background: transparent; color: #fff; border: 1px solid #fff6; padding: 7px 10px; }
+  #home .keys { margin: 14px 0 0; font-size: 11px; opacity: .75; }
+  @media (pointer: coarse) { #home .keys { display: none; } #home h1 { font-size: 44px; } }
+  body.home #walk, body.home #auto, body.home #stick, body.home .hud { display: none; }
+  body:not(.home) #home { display: none; }
+  /* スティック（タッチだけ）: 左下に常に出す */
+  #stick { display: none; position: fixed; left: calc(max(18px, env(safe-area-inset-left)) + 0px); bottom: calc(max(18px, env(safe-area-inset-bottom)) + 0px); width: 132px; height: 132px; border-radius: 50%; background: rgba(255,255,255,.12); border: 1px solid rgba(255,255,255,.35); touch-action: none; }
+  #stick .knob { position: absolute; left: 50%; top: 50%; width: 52px; height: 52px; border-radius: 50%; background: rgba(255,255,255,.75); transform: translate(-50%, -50%); pointer-events: none; }
+  @media (pointer: coarse) { #stick { display: block; } }
 </style>
 </head>
-<body>
+<body class="home">
 <div id="divider"></div>
 <div id="hudA" class="hud"><span class="head"></span><span class="more"></span></div>
 <div id="hudB" class="hud"><span class="head"></span><span class="more"></span></div>
-<button id="walk">WALK</button>
-<button id="auto">AUTO</button>
+<div id="ui" translate="no" class="notranslate">
+<button id="walk" class="btn">WALK</button>
+<button id="auto" class="btn">AUTO</button>
+<div id="stick"><div class="knob"></div></div>
+<div id="home">
+  <h1>strata</h1>
+  <p translate="yes">An endless world, grown from a seed. Fly over it, land anywhere, walk.</p>
+  <div class="row">
+    <button id="enter">ENTER</button>
+    <label class="seed"><span>SEED</span><input id="seed" spellcheck="false" autocomplete="off" maxlength="24"><button id="newseed" type="button">NEW</button></label>
+  </div>
+  <p class="keys">Drag to look · WASD to move · Shift to dash · F to walk · Esc for home · M sound · B music</p>
+</div>
+</div>
 <script type="module" src="/src/main.ts"></script>
 </body>
 </html>
