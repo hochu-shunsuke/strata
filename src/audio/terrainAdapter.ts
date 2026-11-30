@@ -10,13 +10,15 @@ export interface SoundTerrain {
   heightAt(x: number, z: number): number;
   waterLevelAt(x: number, z: number): number;
   lakeLevelAt(x: number, z: number): number;
-  coverAt(x: number, z: number, h: number, t: number, m: number): { snow: number; sand: number; bare: number; canopy: number };
+  coverAt(x: number, z: number, h: number, t: number, m: number): { snow: number; sand: number; bare: number; canopy: number; grass: number };
   temperatureAt(x: number, z: number, h: number): number;
   moistureAt(x: number, z: number): number;
   riverSoundAt(x: number, z: number, reach: number, out: Float32Array): Float32Array;
 }
 
-const CANOPY: Partial<Record<Biome, number>> = { [Biome.Forest]: 0.8, [Biome.Taiga]: 0.8, [Biome.Jungle]: 0.9, [Biome.Swamp]: 0.5 };
+// 森の覆いは、木の置き方（gen/trees.ts）の密度に合わせ、森の縁（鹿の居場所）が出るよう草原にも少し
+const CANOPY: Partial<Record<Biome, number>> = { [Biome.Forest]: 0.45, [Biome.Taiga]: 0.5, [Biome.Jungle]: 0.7, [Biome.Swamp]: 0.25, [Biome.Meadow]: 0.06, [Biome.Savanna]: 0.05 };
+const GRASS: Partial<Record<Biome, number>> = { [Biome.Meadow]: 1, [Biome.Savanna]: 0.8, [Biome.Forest]: 0.5, [Biome.Taiga]: 0.35, [Biome.Swamp]: 0.8, [Biome.Jungle]: 0.5, [Biome.Tundra]: 0.4 };
 
 export function soundTerrain(t: Terrain): SoundTerrain {
   const col = newColumn();
@@ -49,6 +51,7 @@ export function soundTerrain(t: Terrain): SoundTerrain {
         sand: pick.a === Biome.Desert || h < 2.5 ? 1 : 0,
         bare: pick.a === Biome.Badlands || pick.a === Biome.SnowyPeaks ? 0.6 : 0,
         canopy: CANOPY[pick.a] ?? 0,
+        grass: GRASS[pick.a] ?? 0,
       };
     },
     temperatureAt: (x, z) => at(x, z).t,
