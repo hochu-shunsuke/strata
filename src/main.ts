@@ -97,8 +97,8 @@ autoBtn.addEventListener('click', () => {
 });
 
 const hud = [document.getElementById('hudA')!, document.getElementById('hudB')!];
-const fpsEl = document.getElementById('fps')!;
 if (!split) hud[1].remove();
+for (const el of hud) el.addEventListener('click', () => hud.forEach((h) => h.classList.toggle('open')));
 let frames = 0, fpsT = performance.now(), fps = 0, worst = 0, last = performance.now();
 const t0 = performance.now();
 let readyMs = 0;
@@ -126,20 +126,21 @@ function frame(now: number) {
     fps = (frames * 1000) / (now - fpsT);
     frames = 0;
     fpsT = now;
+    const p = camera.position;
     sides.forEach((s, i) => {
-      const lines = [`${s.mode === 'height' ? 'HEIGHTMAP (top surface)' : '3D DENSITY'}${split ? '' : ' + FAR'}`];
       let tris = 0;
+      const lines: string[] = [];
       for (const f of s.fields) {
         tris += f.tris;
-        const name = f.o.mode === 'far' ? `far${f.o.level} ` : 'near ';
-        lines.push(`${name} ${f.avgMs.toFixed(1).padStart(5)} ms  ${String(f.count).padStart(3)} tiles  ${f.pending ? f.pending + ' left' : ''}`);
+        const name = f.o.mode === 'far' ? `far${f.o.level}` : 'near';
+        lines.push(`${name.padEnd(5)}${f.avgMs.toFixed(1).padStart(5)} ms ${String(f.count).padStart(4)}${f.pending ? ' +' + f.pending : ''}`);
       }
-      lines.push(`tris   ${(tris / 1e6).toFixed(2)} M`);
-      lines.push(`ready  ${readyMs ? (readyMs / 1000).toFixed(1) + ' s' : '…'}`);
-      hud[i].textContent = lines.join('\n');
+      const mode = s.mode === 'height' ? 'HEIGHT' : '3D';
+      // 閉じた札は 1 行だけ
+      hud[i].querySelector('.head')!.textContent = `${fps.toFixed(0)} fps · ${(tris / 1e6).toFixed(1)}M${split ? ' · ' + mode : ''}`;
+      hud[i].querySelector('.more')!.textContent =
+        `${lines.join('\n')}\nworst ${worst.toFixed(0)} ms · ready ${readyMs ? (readyMs / 1000).toFixed(1) + 's' : '…'}\n${seedText} · amp ${amp}\n${p.x.toFixed(0)}, ${p.y.toFixed(0)}, ${p.z.toFixed(0)}`;
     });
-    const p = camera.position;
-    fpsEl.textContent = `${fps.toFixed(0)} fps · worst ${worst.toFixed(0)} ms · queue ${pool.busy} · seed ${seedText} · amp ${amp} · ${p.x.toFixed(0)}, ${p.y.toFixed(0)}, ${p.z.toFixed(0)}`;
     worst = 0;
   }
   requestAnimationFrame(frame);

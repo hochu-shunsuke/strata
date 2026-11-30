@@ -5,21 +5,23 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>strata — prototype</title>
 <style>
-  html, body { margin: 0; height: 100%; overflow: hidden; background: #9fc3df; font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; color: #fff; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #9fc3df; font: 11px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; color: #fff; }
   canvas { display: block; touch-action: none; }
-  .hud { position: fixed; top: 8px; padding: 6px 9px; background: rgba(10,20,30,.55); border-radius: 6px; white-space: pre; pointer-events: none; }
-  #hudA { left: 8px; } #hudB { right: 8px; text-align: right; }
-  #fps { position: fixed; bottom: 8px; left: 50%; transform: translateX(-50%); }
+  /* 計測は小さな札 1 枚に。押すと詳しく開く（画面を覆わない） */
+  .hud { position: fixed; top: max(6px, env(safe-area-inset-top)); padding: 3px 7px; background: rgba(10,20,30,.35); border-radius: 5px; white-space: pre; cursor: pointer; user-select: none; -webkit-user-select: none; }
+  #hudA { left: max(6px, env(safe-area-inset-left)); } #hudB { right: max(6px, env(safe-area-inset-right)); text-align: right; }
+  .hud .more { display: none; }
+  .hud.open .more { display: block; }
   #divider { position: fixed; top: 0; bottom: 0; left: 50%; width: 2px; background: rgba(255,255,255,.7); pointer-events: none; }
-  #help { position: fixed; bottom: 8px; left: 8px; opacity: .85; }
-  #auto { position: fixed; bottom: 8px; right: 8px; pointer-events: auto; background: rgba(10,20,30,.7); color: #fff; border: 1px solid #fff8; border-radius: 6px; padding: 6px 10px; font: inherit; }
+  #help { position: fixed; bottom: max(6px, env(safe-area-inset-bottom)); left: max(6px, env(safe-area-inset-left)); opacity: .7; pointer-events: none; }
+  @media (pointer: coarse) { #help { display: none; } }
+  #auto { position: fixed; bottom: max(6px, env(safe-area-inset-bottom)); right: max(6px, env(safe-area-inset-right)); background: rgba(10,20,30,.45); color: #fff; border: 1px solid #fff6; border-radius: 5px; padding: 5px 9px; font: inherit; }
 </style>
 </head>
 <body>
 <div id="divider"></div>
-<div id="hudA" class="hud"></div>
-<div id="hudB" class="hud"></div>
-<div id="fps" class="hud"></div>
+<div id="hudA" class="hud"><span class="head"></span><span class="more"></span></div>
+<div id="hudB" class="hud"><span class="head"></span><span class="more"></span></div>
 <div id="help" class="hud">drag: look · WASD: move · Space/C: up/down · Shift: fast</div>
 <button id="auto">AUTO</button>
 <script type="module" src="/src/main.ts"></script>
