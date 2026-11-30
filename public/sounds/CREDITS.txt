@@ -1,0 +1,14 @@
+島の環境音（island maker）。すべて Freesound の CC0（パブリックドメイン）の録音を切り出し、モノラル・音量をそろえて使っている。
+CC0 なので表示の義務はないが、出どころを残す。利用者が聞き比べのページ（/sounds.html、2026-11-30）で選んだもの。
+
+stream.mp3  "Calm river #2.mp3" by ZHRØ                                        https://freesound.org/s/529070/  （全部）
+beach.mp3   "Surf recorded from above and pretty near ... Mollendo - Peru" by cesar-gutierrez-99  https://freesound.org/s/842779/  （20 秒から 42 秒）
+bed.mp3     "Dawn chorus distant ocean.WAV" by jackmichaelking                 https://freesound.org/s/518670/  （初めから 74 秒）
+swim.mp3    "POOL SWIMMING R-L" by tbsounddesigns                            https://freesound.org/s/530158/  （全部、利用者が選んだ）
+足音（1 歩ずつ切り出して使う、audio/steps.ts。どれも初めから 30 秒まで）:
+step-grass.mp3   "Gras Gehen.m4a" by KidsTeam                                          https://freesound.org/s/653114/
+step-sand.mp3    "Walking - Sand" by Bricklover                                        https://freesound.org/s/560950/
+step-rock.mp3    "Running on gravel forest road.wav" by Vendarro                       https://freesound.org/s/584321/
+step-snow.mp3    "walk in snow.WAV" by cupido-1                                         https://freesound.org/s/560719/
+step-water.mp3   "Splashing Stomps Impacts Shallow Water" by ChristopherJngs           https://freesound.org/s/861370/
+step-leaves.mp3  "Walking over branches and dry leaves in the forest." by felix.blume   https://freesound.org/s/413909/

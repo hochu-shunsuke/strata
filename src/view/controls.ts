@@ -59,7 +59,7 @@ export class FlyControls {
     el.addEventListener('pointercancel', () => (this.drag = null));
   }
 
-  private onGround = false;
+  onGround = false;
 
   /** 歩く ↔ 飛ぶ。歩き始めたら、真下の地面へ降りる。 */
   toggleWalk(): boolean {
