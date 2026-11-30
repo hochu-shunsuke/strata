@@ -35,7 +35,7 @@ const h0 = terrain.surfaceHeight(0, 0, terrain.column(0, 0, col));
 camera.position.set(0, Math.max(h0, 0) + 140, 0);
 // 張り出しは山（縦の伸びが大きい所）にしか出ないので、開いたら一番近い山の前に出る（?at=origin で原点）
 let startYaw = 0;
-if (q.get('at') !== 'origin') {
+if (q.get('at') !== 'origin' && !q.get('cam')) {
   search: for (let r = 0; r < 12000; r += 160)
     for (let a = 0; a < 6.283; a += 160 / Math.max(160, r)) {
       const x = Math.round(r * Math.cos(a)), z = Math.round(r * Math.sin(a));
@@ -86,19 +86,30 @@ function makeScene(mode: Mode) {
 
 const sides = [makeScene(modeA)];
 if (split) sides.push(makeScene(modeB as Mode));
+(window as unknown as { __sides: unknown; __camera: unknown }).__sides = sides;
+(window as unknown as { __camera: unknown }).__camera = camera;
 
 const controls = new FlyControls(camera, renderer.domElement);
 controls.yaw = startYaw;
 controls.pitch = -0.12;
-const autoBtn = document.getElementById('auto')!;
-autoBtn.addEventListener('click', () => {
+// 決まった視点（スクリーンショット用）: ?cam=x,y,z,向き(度),見下ろし(度)。向き 0 = 北（-z）
+const camQ = q.get('cam');
+if (camQ) {
+  const [x, y, z, yaw, pitch] = camQ.split(',').map(Number);
+  camera.position.set(x, y, z);
+  controls.yaw = ((yaw || 0) * Math.PI) / 180;
+  controls.pitch = ((pitch || 0) * Math.PI) / 180;
+}
+if (q.get('hud') === '0') for (const id of ['hudA', 'hudB', 'auto']) document.getElementById(id)?.remove();
+const autoBtn = document.getElementById('auto');
+autoBtn?.addEventListener('click', () => {
   controls.auto = !controls.auto;
-  autoBtn.textContent = controls.auto ? 'STOP' : 'AUTO';
+  autoBtn!.textContent = controls.auto ? 'STOP' : 'AUTO';
 });
 
-const hud = [document.getElementById('hudA')!, document.getElementById('hudB')!];
-if (!split) hud[1].remove();
-for (const el of hud) el.addEventListener('click', () => hud.forEach((h) => h.classList.toggle('open')));
+const hud = [document.getElementById('hudA'), document.getElementById('hudB')];
+if (!split) hud[1]?.remove();
+for (const el of hud) el?.addEventListener('click', () => hud.forEach((h) => h?.classList.toggle('open')));
 let frames = 0, fpsT = performance.now(), fps = 0, worst = 0, last = performance.now();
 const t0 = performance.now();
 let readyMs = 0;
@@ -121,13 +132,17 @@ function frame(now: number) {
     renderer.render(s.scene, camera);
   });
   frames++;
-  if (!readyMs && sides.every((s) => s.fields.every((f) => f.count > 0 && f.pending === 0))) readyMs = now - t0;
+  if (!readyMs && sides.every((s) => s.fields.every((f) => f.count > 0 && f.pending === 0))) {
+    readyMs = now - t0;
+    (window as unknown as { __ready: number }).__ready = readyMs;
+  }
   if (now - fpsT > 500) {
     fps = (frames * 1000) / (now - fpsT);
     frames = 0;
     fpsT = now;
     const p = camera.position;
     sides.forEach((s, i) => {
+      if (!hud[i]?.isConnected) return;
       let tris = 0;
       const lines: string[] = [];
       for (const f of s.fields) {
@@ -137,8 +152,8 @@ function frame(now: number) {
       }
       const mode = s.mode === 'height' ? 'HEIGHT' : '3D';
       // 閉じた札は 1 行だけ
-      hud[i].querySelector('.head')!.textContent = `${fps.toFixed(0)} fps · ${(tris / 1e6).toFixed(1)}M${split ? ' · ' + mode : ''}`;
-      hud[i].querySelector('.more')!.textContent =
+      hud[i]!.querySelector('.head')!.textContent = `${fps.toFixed(0)} fps · ${(tris / 1e6).toFixed(1)}M${split ? ' · ' + mode : ''}`;
+      hud[i]!.querySelector('.more')!.textContent =
         `${lines.join('\n')}\nworst ${worst.toFixed(0)} ms · ready ${readyMs ? (readyMs / 1000).toFixed(1) + 's' : '…'}\n${seedText} · amp ${amp}\n${p.x.toFixed(0)}, ${p.y.toFixed(0)}, ${p.z.toFixed(0)}`;
     });
     worst = 0;
