@@ -31,6 +31,9 @@ export class Forest {
   private lastPos = new THREE.Vector3(1e9, 0, 0);
   private lastVersion = -1;
   count = { real: 0, far: 0 };
+  /** 直近の並べ直しにかかった時間（ms、計測用） */
+  lastMs = 0;
+  rebuilds = 0;
 
   constructor(renderer: THREE.WebGLRenderer) {
     const noCoverage = { uCoverage: { value: null }, uCoverageOn: { value: 0 } };
@@ -69,59 +72,94 @@ export class Forest {
     treeSun.uSunCol.value.copy(sunColor);
   }
 
+  private farVersion = -1;
+  private farAt = -1e9;
+  private readonly m4 = new THREE.Matrix4();
+  private readonly q = new THREE.Quaternion();
+  private readonly p = new THREE.Vector3();
+  private readonly sc = new THREE.Vector3();
+  private readonly up = new THREE.Vector3(0, 1, 0);
+
   /**
-   * チャンクが増減したか、カメラが 24m 動いたら並べ直す。far は遠景の段 1 のタイル（写真の板だけ。近くのチャンクがある所は飛ばす）。
+   * 並べ直し（2026-12-01 にスマホで 20〜30fps に落ちたので 2 段に分けた）。
+   * - 写真の板: 全部の木を持ち、近く（REAL_R より内）はシェーダーが描かない。カメラが動いても並べ直さず、
+   *   タイルが増減したときだけ、最短 1 秒おきに並べ直す（前は毎秒 30 回、遠くの木 3 万本を並べて GPU へ送り直していた）
+   * - 本物の木: 近くのチャンクの木のうち REAL_R ＋ 40m 以内（境はシェーダーが距離で切る）。24m 動くかチャンクが増減したら
+   * GPU へ送るのは使っている分だけ。
    */
-  update(cam: THREE.Vector3, version: number, meshes: Iterable<THREE.Mesh>, far?: { meshes: Iterable<THREE.Mesh>; covered: (x: number, z: number) => boolean }): void {
-    if (version === this.lastVersion && cam.distanceToSquared(this.lastPos) < 24 * 24) return;
-    this.lastVersion = version;
-    this.lastPos.copy(cam);
-    const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), p = new THREE.Vector3(), sc = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0);
-    for (const k of this.kinds) k.bark.count = k.leaves.count = k.far.count = 0;
-    let real = 0, farN = 0;
-    for (const mesh of meshes) {
-      const tr = mesh.userData.trees as Float32Array | undefined;
-      if (!tr || !tr.length) continue;
-      const ox = mesh.position.x, oz = mesh.position.z;
-      for (let i = 0; i < tr.length; i += TREE_STRIDE) {
-        const x = ox + tr[i], y = tr[i + 1], z = oz + tr[i + 2];
-        const kind = this.kinds[tr[i + 5]];
-        p.set(x, y, z);
-        q.setFromAxisAngle(up, tr[i + 3]);
-        sc.setScalar(tr[i + 4]);
-        m4.compose(p, q, sc);
-        const dx = x - cam.x, dz = z - cam.z;
-        if (dx * dx + dz * dz < REAL_R * REAL_R) {
-          if (kind.bark.count >= kind.bark.instanceMatrix.count) continue;
-          kind.bark.setMatrixAt(kind.bark.count++, m4);
-          kind.leaves.setMatrixAt(kind.leaves.count++, m4);
-          real++;
-        } else {
-          if (kind.far.count >= kind.far.instanceMatrix.count) continue;
-          kind.far.setMatrixAt(kind.far.count++, m4);
-          farN++;
-        }
-      }
+  update(cam: THREE.Vector3, version: number, meshes: Iterable<THREE.Mesh>, far?: { version: number; meshes: Iterable<THREE.Mesh>; covered: (x: number, z: number) => boolean }, now = performance.now()): void {
+    const t0 = performance.now();
+    let did = false;
+    const nearList = [...meshes];
+    if (far && (far.version + version * 7919 !== this.farVersion) && now - this.farAt > 1000) {
+      this.farVersion = far.version + version * 7919;
+      this.farAt = now;
+      for (const k of this.kinds) k.far.count = 0;
+      let n = 0;
+      // 近くのチャンクの木も板として持つ（遠くへ離れたとき、並べ直しを待たずに板で出る）
+      for (const mesh of nearList) n += this.fill(mesh, (k) => k.far, () => true);
+      for (const mesh of far.meshes) n += this.fill(mesh, (k) => k.far, (x, z) => !far.covered(x, z));
+      for (const k of this.kinds) this.upload(k.far);
+      this.count.far = n;
+      did = true;
     }
-    if (far)
-      for (const mesh of far.meshes) {
-        const tr = mesh.userData.trees as Float32Array | undefined;
-        if (!tr || !tr.length) continue;
+    if (version !== this.lastVersion || cam.distanceToSquared(this.lastPos) > 24 * 24) {
+      this.lastVersion = version;
+      this.lastPos.copy(cam);
+      for (const k of this.kinds) k.bark.count = k.leaves.count = 0;
+      const r2 = (REAL_R + 40) * (REAL_R + 40);
+      let n = 0;
+      for (const mesh of nearList) {
         const ox = mesh.position.x, oz = mesh.position.z;
-        for (let i = 0; i < tr.length; i += TREE_STRIDE) {
-          const x = ox + tr[i], z = oz + tr[i + 2];
-          if (far.covered(x, z)) continue;
-          const kind = this.kinds[tr[i + 5]];
-          if (kind.far.count >= kind.far.instanceMatrix.count) continue;
-          p.set(x, tr[i + 1], z);
-          q.setFromAxisAngle(up, tr[i + 3]);
-          sc.setScalar(tr[i + 4]);
-          m4.compose(p, q, sc);
-          kind.far.setMatrixAt(kind.far.count++, m4);
-          farN++;
-        }
+        // チャンクがまるごと遠ければ飛ばす
+        const dx = Math.max(ox - cam.x, 0, cam.x - ox - 64), dz = Math.max(oz - cam.z, 0, cam.z - oz - 64);
+        if (dx * dx + dz * dz > r2) continue;
+        n += this.fill(mesh, (k) => k.bark, (x, z) => (x - cam.x) * (x - cam.x) + (z - cam.z) * (z - cam.z) < r2, (k) => k.leaves);
       }
-    for (const k of this.kinds) for (const m of [k.bark, k.leaves, k.far]) m.instanceMatrix.needsUpdate = true;
-    this.count = { real, far: farN };
+      for (const k of this.kinds) {
+        this.upload(k.bark);
+        this.upload(k.leaves);
+      }
+      this.count.real = n;
+      did = true;
+    }
+    if (did) {
+      this.lastMs = performance.now() - t0;
+      this.rebuilds++;
+    }
+  }
+
+  /** タイルの木を、keep を通ったものだけ target（と also）へ足す。 */
+  private fill(mesh: THREE.Mesh, target: (k: Kind) => THREE.InstancedMesh, keep: (x: number, z: number) => boolean, also?: (k: Kind) => THREE.InstancedMesh): number {
+    const tr = mesh.userData.trees as Float32Array | undefined;
+    if (!tr || !tr.length) return 0;
+    const ox = mesh.position.x, oz = mesh.position.z;
+    let n = 0;
+    for (let i = 0; i < tr.length; i += TREE_STRIDE) {
+      const x = ox + tr[i], z = oz + tr[i + 2];
+      if (!keep(x, z)) continue;
+      const kind = this.kinds[tr[i + 5]];
+      const m = target(kind);
+      if (m.count >= m.instanceMatrix.count) continue;
+      this.p.set(x, tr[i + 1], z);
+      this.q.setFromAxisAngle(this.up, tr[i + 3]);
+      this.sc.setScalar(tr[i + 4]);
+      this.m4.compose(this.p, this.q, this.sc);
+      m.setMatrixAt(m.count++, this.m4);
+      if (also) {
+        const m2 = also(kind);
+        m2.setMatrixAt(m2.count++, this.m4);
+      }
+      n++;
+    }
+    return n;
+  }
+
+  /** 使っている分だけ GPU へ送る。 */
+  private upload(m: THREE.InstancedMesh): void {
+    const a = m.instanceMatrix;
+    a.clearUpdateRanges();
+    a.addUpdateRange(0, m.count * 16);
+    a.needsUpdate = true;
   }
 }

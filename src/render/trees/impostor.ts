@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { ISLAND_LIGHT_PARS, islandLightUniforms } from './islandLight.ts';
 import { fogSunUniforms, skyLight } from '../sky.ts';
 import type { TreeParts } from './generate.ts';
-import { leafTexture } from './materials.ts';
+import { leafTexture, treeLod } from './materials.ts';
 import type { SpeciesSpec } from './species.ts';
 
 /**
@@ -101,6 +101,7 @@ export function impostorMaterial(imp: Impostor, height: number, coverage: { uCov
       ...islandLightUniforms,
       ...coverage,
       uTex: { value: imp.texture },
+      uRealR: treeLod.uRealR,
       uSunDir: { value: skyLight.dir },
       uSunCol: { value: skyLight.color },
       uSky: { value: skyLight.sky },
@@ -114,6 +115,7 @@ export function impostorMaterial(imp: Impostor, height: number, coverage: { uCov
       #define ROWS ${ROWS}.0
       varying vec2 vUv; varying vec3 vTint; varying vec3 vR; varying vec3 vF; varying vec2 vTreeXZ; varying vec3 vWP;
       varying float vFogDepth; varying vec3 vFogWorld;
+      uniform float uRealR;
       void main() {
         // 根元の世界座標（チャンクの木は群れの位置からの相対なので modelMatrix を掛ける）。
         vec3 ip = (modelMatrix * vec4(instanceMatrix[3][0], instanceMatrix[3][1], instanceMatrix[3][2], 1.0)).xyz;
@@ -137,6 +139,8 @@ export function impostorMaterial(imp: Impostor, height: number, coverage: { uCov
         #endif
         vR = R; vF = F;
         vTreeXZ = ip.xz;
+        // strata: 近く（uRealR より内）は本物の木が描くので、板は画面の外へ出して描かない
+        if (distance(ip.xz, cameraPosition.xz) < uRealR) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
         vFogWorld = wp;
         vWP = wp;
         vec4 mv = viewMatrix * vec4(wp, 1.0);

@@ -242,11 +242,13 @@ function patch(mat: THREE.Material, translucent: boolean, height: number): void 
   mat.onBeforeCompile = (sh) => {
     sh.uniforms.uTime = treeSun.uTime;
     sh.uniforms.uTreeH = uTreeH;
+    sh.uniforms.uRealR = treeLod.uRealR;
     sh.vertexShader = sh.vertexShader
-      .replace('#include <common>', '#include <common>\nuniform float uTime;\nuniform float uWind;\nuniform float uTreeH;\nattribute float aSway;\nvarying vec2 vTreeXZ;')
+      .replace('#include <common>', '#include <common>\nuniform float uTime;\nuniform float uWind;\nuniform float uTreeH;\nuniform float uRealR;\nattribute float aSway;\nvarying vec2 vTreeXZ;')
       .replace(
         '#include <begin_vertex>',
-        `${wind(translucent)}\nvTreeXZ = (modelMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xz;`,
+        // strata: 本物の木は uRealR より遠いと描かない（形を根元の 1 点に潰す）。その先は写真の板（impostor.ts）が描く
+        `${wind(translucent)}\nvTreeXZ = (modelMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xz;\nif (distance(vTreeXZ, cameraPosition.xz) > uRealR) transformed = vec3(0.0);`,
       );
     sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec2 vTreeXZ;');
     injectIslandLight(sh, 'vTreeXZ');
@@ -267,6 +269,9 @@ function patch(mat: THREE.Material, translucent: boolean, height: number): void 
   };
   mat.customProgramCacheKey = () => `island-terra-tree-${translucent ? 1 : 0}`;
 }
+
+/** 本物の木と写真の板の境の距離（m）。シェーダーが毎コマ距離を見て片方だけ描く（並べ直しを減らすため、strata 2026-12-01）。 */
+export const treeLod = { uRealR: { value: 220 } };
 
 /** 日に透ける葉の光（main.ts が毎コマ、視点の座標系での光の向きと色を入れる）。 */
 export const treeSun = {
