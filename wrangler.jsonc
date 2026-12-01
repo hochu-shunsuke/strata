@@ -4,8 +4,8 @@
   "name": "strata",
   "compatibility_date": "2026-12-01",
   "assets": { "directory": "./dist" },
-  // 独自のドメイン（2026-12-01、利用者）。stroll とは別のプロジェクト。
-  "workers_dev": true,
+  // 独自のドメイン（2026-12-01、利用者）。stroll とは別のプロジェクト。workers.dev の URL は要らない（利用者）。
+  "workers_dev": false,
   "preview_urls": false,
   "routes": [{ "pattern": "strata.hochu.dev", "custom_domain": true }]
 }
