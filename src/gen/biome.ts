@@ -42,7 +42,8 @@ const BOXES: readonly Box[] = [
   { b: Biome.Swamp, t: [0.05, 9], hum: [0.3, 9], c: [-0.14, 0.3], e: [0.35, 9] },
   { b: Biome.Savanna, t: [0.35, 0.65], hum: [-9, 0.15], c: LAND, e: ANY },
   { b: Biome.Jungle, t: [0.4, 9], hum: [0.35, 9], c: LAND, e: ANY },
-  { b: Biome.Desert, t: [0.5, 9], hum: [-9, -0.25], c: LAND, e: [-9, 0.15] },
+  // 侵食度はどこでも（砂丘の平原も砂漠に）。台地の範囲はメサの箱の方が深く入るのでメサになる
+  { b: Biome.Desert, t: [0.5, 9], hum: [-9, -0.25], c: LAND, e: ANY },
   // メサは暑く乾いた台地（侵食度 0.15..0.5 = 台地の形の所）
   { b: Biome.Badlands, t: [0.35, 9], hum: [-9, 0.1], c: LAND, e: [0.15, 0.5] },
 ];

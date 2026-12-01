@@ -65,6 +65,7 @@ const GRAVEL = lin(0x8a857b);
 const MUD = lin(0x4f4636);
 const SNOW = lin(0xf2f4f7);
 const DARK_ROCK = lin(0x4a463f);
+const ICE = lin(0xdfeaf2);
 
 /** メサの地層の帯（C2）: シードごとに、帯の色と厚さの並びを作る（同じ色が続くと厚い帯になる。規則的な縞にしない） */
 const bandCache = new Map<number, RGB[]>();
@@ -168,6 +169,13 @@ export function colorAt(seed: number, x: number, y: number, z: number, ny: numbe
     acc[0] = a0 + (acc[0] - a0) * pick.mix;
     acc[1] = a1 + (acc[1] - a1) * pick.mix;
     acc[2] = a2 + (acc[2] - a2) * pick.mix;
+  }
+  // 氷山: 海の地方で海面より上に出た所（寒い海）は氷
+  if (cl.c < -0.25 && y > 0.3 && cl.t < -0.25) {
+    out[o] = ICE[0] * (0.92 + n2 * 0.08);
+    out[o + 1] = ICE[1] * (0.92 + n2 * 0.08);
+    out[o + 2] = ICE[2];
+    return;
   }
   // 水の中: 浅い所は砂、深い所は泥。寒い海は砂利
   if (y < 0.5) {
