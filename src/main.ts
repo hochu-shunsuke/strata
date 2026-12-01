@@ -310,7 +310,7 @@ function frame(now: number) {
     s.sky.update(camera, now / 1000);
     for (const f of s.fields) f.update(camera.position);
     const f1 = s.fields[1];
-    s.forest.update(camera.position, s.fields[0].version + (f1 ? f1.version * 7919 : 0), s.fields[0].meshes(), f1 && { meshes: f1.meshes(), covered: (x, z) => s.fields[0].coverage.has(x, z) });
+    s.forest.update(camera.position, s.fields[0].version, s.fields[0].meshes(), f1 && { version: f1.version, meshes: f1.meshes(), covered: (x, z) => s.fields[0].coverage.has(x, z) }, now);
     s.forest.setTime(now / 1000, s.sky.sunDirection, skyLight.trans, camera);
     sunView.copy(s.sky.sunDirection).transformDirection(camera.matrixWorldInverse);
     s.grass.update(pool, { seed, amp }, renderer, camera, aboveGround, now / 1000, sunView, skyLight.trans);
@@ -343,7 +343,7 @@ function frame(now: number) {
       // 閉じた札は 1 行だけ
       hud[i]!.querySelector('.head')!.textContent = `${fps.toFixed(0)} fps · ${(tris / 1e6).toFixed(1)}M${split ? ' · ' + mode : ''}`;
       hud[i]!.querySelector('.more')!.textContent =
-        `${lines.join('\n')}\ntrees ${s.forest.count.real} + ${s.forest.count.far}\nworst ${worst.toFixed(0)} ms · ready ${readyMs ? (readyMs / 1000).toFixed(1) + 's' : '…'}\n${seedText} · amp ${amp} · ${Math.floor(hour)}:${String(Math.floor((hour % 1) * 60)).padStart(2, '0')} ${weather.kind}\n${p.x.toFixed(0)}, ${p.y.toFixed(0)}, ${p.z.toFixed(0)}`;
+        `${lines.join('\n')}\ntrees ${s.forest.count.real} + ${s.forest.count.far} · ${s.forest.lastMs.toFixed(1)} ms × ${s.forest.rebuilds}\nworst ${worst.toFixed(0)} ms · ready ${readyMs ? (readyMs / 1000).toFixed(1) + 's' : '…'}\n${seedText} · amp ${amp} · ${Math.floor(hour)}:${String(Math.floor((hour % 1) * 60)).padStart(2, '0')} ${weather.kind}\n${p.x.toFixed(0)}, ${p.y.toFixed(0)}, ${p.z.toFixed(0)}`;
     });
     worst = 0;
   }
