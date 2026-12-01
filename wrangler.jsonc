@@ -1,0 +1,11 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  // strata。サーバの処理は無く、ビルドした静的ファイルを配るだけ。世界は URL の # に載る。
+  "name": "strata",
+  "compatibility_date": "2026-12-01",
+  "assets": { "directory": "./dist" },
+  // 独自のドメイン（2026-12-01、利用者）。stroll とは別のプロジェクト。
+  "workers_dev": true,
+  "preview_urls": false,
+  "routes": [{ "pattern": "strata.hochu.dev", "custom_domain": true }]
+}
