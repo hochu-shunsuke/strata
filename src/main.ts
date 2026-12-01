@@ -2,7 +2,8 @@ import * as THREE from 'three';
 import type { Mode } from './gen/chunk.ts';
 import { seedFromString } from './gen/rng.ts';
 import { NOISE_AMP, Terrain, newColumn } from './gen/terrain.ts';
-import { ChunkField, WorkerPool, farMaterial } from './view/chunks.ts';
+import { ChunkField, WorkerPool, farMaterial, nearMaterial } from './view/chunks.ts';
+import { setLightField, updateLightField } from './render/trees/islandLight.ts';
 import { MORNING, Sky, skyLight } from './render/sky.ts';
 import { Forest } from './render/trees/forest.ts';
 import { Grass } from './render/grass/grass.ts';
@@ -75,7 +76,7 @@ if (q.get('weather')) {
   weather.manual = true;
   weather.choose(q.get('weather') as WeatherKind);
 }
-const nearMaterial = new THREE.MeshLambertMaterial({ vertexColors: true });
+const nearMat = nearMaterial();
 const pool = new WorkerPool(Math.max(2, Math.min(8, (navigator.hardwareConcurrency || 4) - 1)));
 /** 遠景の半径（m）。段 1: 256m のタイル、段 2: 1024m のタイル。 */
 const FAR1 = 2600, FAR2 = 10000;
@@ -90,7 +91,7 @@ function makeScene(mode: Mode) {
   // 海と湖の水面（island-maker の render/water.ts。海の板と湖の面が同じ材質を共有する: docs/traps.md）
   const water = new Water(scene, sky.sunDirection, 0x86a3b8, 0xffd9a8);
   const waterMaterial = water.material;
-  const near = new ChunkField(pool, { seed, amp, mode, level: 0, radius: nearRadius, inner: 0, material: nearMaterial, water: waterMaterial, priority: 0 });
+  const near = new ChunkField(pool, { seed, amp, mode, level: 0, radius: nearRadius, inner: 0, material: nearMat, water: waterMaterial, priority: 0 });
   const fields = [near];
   if (!split) {
     // 遠景（一覧 A10・G2）: 近くの 3D のチャンクの外を、地表の高さだけの粗い面で
@@ -245,6 +246,30 @@ function updateRegion(): void {
 }
 void REGION_SIZE;
 
+/**
+ * 光の地図（山の影・空の見え方、#40）: カメラの周り 6km 四方・24m おき。1.5km 動くか、太陽が 1° 動いたら裏の糸で作り直す。
+ */
+const LIGHT_N = 257, LIGHT_STEP = 24;
+let lightAt: THREE.Vector2 | null = null;
+const lightSun = new THREE.Vector3();
+let lightBusy = false;
+function updateLight(dt: number): void {
+  updateLightField(dt);
+  const c = camera.position;
+  const sun = sides[0].sky.sunDirection;
+  if (lightBusy) return;
+  if (lightAt && Math.hypot(c.x - lightAt.x, c.z - lightAt.y) < 1500 && sun.angleTo(lightSun) < THREE.MathUtils.degToRad(1)) return;
+  lightBusy = true;
+  const cx = Math.round(c.x / 256) * 256, cz = Math.round(c.z / 256) * 256;
+  const s = sun.clone();
+  pool.submit({ seed, amp, mode: 'light', level: LIGHT_N, cx, cz, sun: [s.x, s.y, s.z] }, -0.8, (r) => {
+    lightBusy = false;
+    lightAt = new THREE.Vector2(cx, cz);
+    lightSun.copy(s);
+    setLightField(r.light!, LIGHT_N, cx, cz, (LIGHT_N - 1) * LIGHT_STEP);
+  });
+}
+
 const sunView = new THREE.Vector3();
 let aboveGround = 0;
 
@@ -383,6 +408,7 @@ function frame(now: number) {
   last = now;
   controls.update(dt);
   updateRegion();
+  updateLight(dt);
   aboveGround = camera.position.y - topSurface(terrain, camera.position.x, camera.position.z);
   updateSound(dt, now / 1000);
   hour = (hour + (dt * 24) / DAY_SECONDS) % 24;

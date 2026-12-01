@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { CHUNK, type Mode, farTileSize } from '../gen/chunk.ts';
 import type { Job } from '../gen/worker.ts';
+import { injectIslandLight } from '../render/trees/islandLight.ts';
 
 /**
  * チャンク・遠景のタイルを近い所から作って並べ、遠くなったら捨てる。生成時間を測る。
@@ -11,6 +12,8 @@ export interface Reply {
   ms: number;
   /** 高さの地図（mode: 'region'） */
   heights?: Float32Array;
+  /** 光の地図（mode: 'light'） */
+  light?: Uint8Array;
   /** 草の地図（mode: 'grass'） */
   grass?: { cover: Float32Array; albedo: Float32Array; heights: Float32Array };
   positions: Float32Array;
@@ -226,6 +229,20 @@ export class ChunkField {
   }
 }
 
+/** 近くの地面の材質: 光の地図（山の影・空の見え方、#40）を差し込む。 */
+export function nearMaterial(): THREE.MeshLambertMaterial {
+  const m = new THREE.MeshLambertMaterial({ vertexColors: true });
+  m.onBeforeCompile = (sh) => {
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec2 vWorldXZ;')
+      .replace('#include <worldpos_vertex>', '#include <worldpos_vertex>\nvWorldXZ = (modelMatrix * vec4(transformed, 1.0)).xz;');
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec2 vWorldXZ;');
+    injectIslandLight(sh, 'vWorldXZ');
+  };
+  m.customProgramCacheKey = () => 'near-ground';
+  return m;
+}
+
 /**
  * 遠景の材質: 一段細かい段のできているタイルの上では描かない（重なってチラつかないように）。
  * 細かい段がまだ無い所は粗い段が見えるので、地面に穴は空かない。湖の水面にも同じものを付ける。
@@ -245,6 +262,8 @@ export function farMaterial(finer: Coverage, base: THREE.MeshLambertMaterial = n
         // タイル番号を 64 で折り返して地図を引く（番号は小さい値に保つ: スマホの mediump でも崩れないように）
         'void main() {\n  vec2 tile = floor(vWorldXZ / uCoverSize);\n  vec2 cuv = (mod(tile, 64.0) + 0.5) / 64.0;\n  if (texture2D(uCover, cuv).r > 0.5) discard;',
       );
+    // 山の影と空の見え方（#40）
+    if (!m.transparent) injectIslandLight(sh, 'vWorldXZ');
   };
   m.customProgramCacheKey = () => `far-${finer.tileSize}-${m.transparent ? 'w' : 'g'}`;
   return m;
