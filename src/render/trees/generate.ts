@@ -13,7 +13,7 @@ import { type SpeciesSpec, shapeRatio } from './species.ts';
  *  D 写真:    B を 8 方向から撮った 1 枚の板（インポスター、trees/impostor.ts）
  */
 
-export type VariantId = 'A' | 'B' | 'C' | 'D';
+export type VariantId = 'A' | 'B' | 'C' | 'D' | 'L';
 
 export interface VariantSpec {
   id: VariantId;
@@ -37,6 +37,10 @@ export const VARIANTS: VariantSpec[] = [
   { id: 'A', name: 'A 細かい', note: '枝 3 段・小さい房をたくさん。近くで一番本物らしいが重い', levels: 3, radial: [8, 5, 4, 3], curveRes: [8, 5, 3, 2], leafScale: 1.0, leafCount: 2.0, leafTex: 'twig', core: false, shellOnly: 0 },
   { id: 'B', name: 'B 房', note: '枝 2 段・葉 20 枚ほどの房の絵を大きめに。少なく・大きく', levels: 2, radial: [6, 4, 3], curveRes: [5, 3, 2], leafScale: 1.9, leafCount: 0.75, leafTex: 'cluster', core: false, shellOnly: 0 },
   { id: 'C', name: 'C 芯＋房', note: '樹冠の中に暗い塊、外側だけに房。隙間が空に抜けず、一番軽い立体', levels: 2, radial: [5, 3, 3], curveRes: [4, 3, 2], leafScale: 2.1, leafCount: 0.45, leafTex: 'cluster', core: true, shellOnly: 0.5 },
+  // strata（2026-12-01、#39）: B を軽くしたもの。幹と枝が 1 本の半分以上の三角形を使っていた（杉 2,650 / 4,950）が、
+  // ほとんど葉に隠れて見えない。筒の断面を減らし、葉に隠れる小枝（2 段目より先）は筒を作らない（葉の房は付ける）。
+  // 房は少し大きく・少なく（前に「葉が少なく見える」と言われたので控えめに）。
+  { id: 'L', name: 'L 軽い', note: 'B の幹と枝を簡単に、小枝の筒を作らない。房は少し大きく少なく', levels: 2, radial: [5, 3, 0], curveRes: [4, 2, 2], leafScale: 2.1, leafCount: 0.6, leafTex: 'cluster', core: false, shellOnly: 0 },
   { id: 'D', name: 'D 写真', note: 'B を 8 方向から撮った 1 枚の板。遠くの木用（近くでは平たさが分かる）', levels: 2, radial: [6, 4, 3], curveRes: [5, 3, 2], leafScale: 1.9, leafCount: 0.75, leafTex: 'cluster', core: false, shellOnly: 0 },
 ];
 
@@ -159,6 +163,7 @@ export function generateTree(sp: SpeciesSpec, v: VariantSpec): TreeParts {
   // 幹と枝の筒。根元ほど揺れない。
   for (const st of stems) {
     const rs = v.radial[Math.min(st.level, v.radial.length - 1)];
+    if (rs < 3) continue; // 筒を作らない段（作り L の小枝）
     const ring0 = bark.pos.length / 3;
     for (let i = 0; i < st.pts.length; i++) {
       const p = st.pts[i];

@@ -107,9 +107,64 @@ function makeScene(mode: Mode) {
 }
 
 const sides = [makeScene(modeA)];
+/** 開発用: ?off=trees,grass,water,far で部分を描かない（スマホで、どれが重いかを比べる。#39） */
+const off = new Set((q.get('off') ?? '').split(',').filter(Boolean));
+function applyOff(s: (typeof sides)[number]): void {
+  if (off.has('trees')) s.forest.group.visible = false;
+  if (off.has('real')) s.forest.group.children.forEach((o) => { if (!(((o as THREE.Mesh).material as THREE.Material).type.startsWith('Shader'))) o.visible = false; });
+  if (off.has('far')) s.fields.slice(1).forEach((f) => (f.group.visible = false));
+  if (off.has('water')) s.scene.children.forEach((o) => { if ((o as THREE.Mesh).material === s.water.material) o.visible = false; });
+}
 if (split) sides.push(makeScene(modeB as Mode));
+sides.forEach(applyOff);
 (window as unknown as { __sides: unknown; __camera: unknown }).__sides = sides;
 (window as unknown as { __camera: unknown }).__camera = camera;
+/**
+ * 開発用: どの部分が GPU を食っているか（#39）。描いた後に 1 画素読んで GPU が終わるのを待ち、時間を測る。
+ * 部分を 1 つずつ消して差を見る。スマホの GPU そのものは測れないので、割合を見る道具。
+ */
+(window as unknown as { __gpuProfile: () => Record<string, number> }).__gpuProfile = () => {
+  const s = sides[0];
+  const gl = renderer.getContext();
+  const px = new Uint8Array(4);
+  const time = () => {
+    // 続けて 30 回描いて最後に 1 回だけ待つ（GPU が詰まった速さ = 1 コマの GPU の重さ）
+    renderer.render(s.scene, camera);
+    gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+    const t0 = performance.now();
+    for (let i = 0; i < 30; i++) renderer.render(s.scene, camera);
+    gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+    return (performance.now() - t0) / 30;
+  };
+  const parts: Record<string, THREE.Object3D[]> = {
+    trees: [s.forest.group],
+    'trees.real': s.forest.group.children.filter((o) => !(o as THREE.Mesh).material || !((o as THREE.Mesh).material as THREE.Material).type.startsWith('Shader')),
+    'trees.far': s.forest.group.children.filter((o) => ((o as THREE.Mesh).material as THREE.Material).type.startsWith('Shader')),
+    grass: s.grass.layers.map((l) => l.mesh),
+    water: s.scene.children.filter((o) => (o as THREE.Mesh).material === s.water.material),
+    near: [s.fields[0].group],
+    far: s.fields.slice(1).map((f) => f.group),
+  };
+  const out: Record<string, number> = { all: time() };
+  for (const [k, objs] of Object.entries(parts)) {
+    const was = objs.map((o) => o.visible);
+    objs.forEach((o) => (o.visible = false));
+    out[k] = out.all - time();
+    objs.forEach((o, i) => (o.visible = was[i]));
+  }
+  renderer.render(s.scene, camera);
+  const info = renderer.info.render;
+  out.calls = info.calls;
+  out.tris = info.triangles;
+  // 木 1 本あたりの三角形（種類ごと: 幹＋葉）
+  s.forest.group.children.forEach((o, i) => {
+    const m = o as THREE.InstancedMesh;
+    const g = m.geometry;
+    out[`k${i}`] = (g.index ? g.index.count : g.getAttribute('position').count) / 3;
+    out[`k${i}n`] = m.count;
+  });
+  return out;
+};
 
 const controls = new FlyControls(camera, renderer.domElement, terrain);
 (window as unknown as { __controls: unknown }).__controls = controls;
@@ -313,7 +368,7 @@ function frame(now: number) {
     s.forest.update(camera.position, s.fields[0].version, s.fields[0].meshes(), f1 && { version: f1.version, meshes: f1.meshes(), covered: (x, z) => s.fields[0].coverage.has(x, z) }, now);
     s.forest.setTime(now / 1000, s.sky.sunDirection, skyLight.trans, camera);
     sunView.copy(s.sky.sunDirection).transformDirection(camera.matrixWorldInverse);
-    s.grass.update(pool, { seed, amp }, renderer, camera, aboveGround, now / 1000, sunView, skyLight.trans);
+    if (!off.has('grass')) s.grass.update(pool, { seed, amp }, renderer, camera, aboveGround, now / 1000, sunView, skyLight.trans);
     s.water.update(camera, now / 1000);
     updateWater(s, tm.elevation);
     renderer.setViewport(i * half, 0, half, h);

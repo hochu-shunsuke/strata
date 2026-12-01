@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { K_KEYAKI, K_PINE, K_POPLAR, K_ROUND, K_SUGI, TREE_KINDS, TREE_STRIDE } from '../../gen/trees.ts';
 import { type TreeParts, VARIANTS, generateTree } from './generate.ts';
 import { type Impostor, bakeImpostor, impostorGeometry, impostorMaterial } from './impostor.ts';
-import { barkMaterial, leafMaterial, leafTexture, treeSun } from './materials.ts';
+import { barkMaterial, leafMaterial, leafTexture, treeLod, treeSun } from './materials.ts';
 import { SPECIES, type SpeciesSpec } from './species.ts';
 
 /**
@@ -10,6 +10,10 @@ import { SPECIES, type SpeciesSpec } from './species.ts';
  * 近く（REAL_R まで）は本物の形（幹と葉の房）、その先は 8 方向 × 3 段から撮った写真の板。
  * 種類ごとに 1 つの InstancedMesh にまとめる（チャンクごとに分けると描く回数が数千になる）。
  * 木の位置は近くのチャンク（gen/trees.ts）が持っていて、カメラが動くかチャンクが増減したら並べ直す。
+ */
+/**
+ * 本物の木を描く距離（m、高さも入れた 3D の距離）。縮めると歩くたびに入れ替わりが近くでチラついたので（利用者、#39）、
+ * 距離はそのまま、木 1 本を軽くする（generate.ts の作り L）。
  */
 const REAL_R = 220;
 /** 種類ごとの高さ（m、大きさ 1 のとき）。terra の樹種の大きさ。 */
@@ -23,7 +27,9 @@ interface Kind {
   far: THREE.InstancedMesh;
 }
 
+/** 近くの本物の木の作り（L: B を軽くしたもの、#39）。写真の板は B から撮る（遠くでは同じに見える）。 */
 const B = VARIANTS.find((v) => v.id === 'B')!;
+const L = VARIANTS.find((v) => v.id === 'L')!;
 
 export class Forest {
   readonly group = new THREE.Group();
@@ -36,6 +42,7 @@ export class Forest {
   rebuilds = 0;
 
   constructor(renderer: THREE.WebGLRenderer) {
+    treeLod.uRealR.value = REAL_R;
     const noCoverage = { uCoverage: { value: null }, uCoverageOn: { value: 0 } };
     for (let k = 0; k < TREE_KINDS.length; k++) {
       const sp = SPECIES_OF[k];
@@ -43,9 +50,10 @@ export class Forest {
       parts.leaves.computeBoundingBox();
       parts.bark.computeBoundingBox();
       const top = Math.max(parts.leaves.boundingBox!.max.y, parts.bark.boundingBox!.max.y);
+      const light: TreeParts = generateTree(sp, L);
       const s = HEIGHT[k] / top;
-      const bark = parts.bark.clone().scale(s, s, s);
-      const leaves = parts.leaves.clone().scale(s, s, s);
+      const bark = light.bark.clone().scale(s, s, s);
+      const leaves = light.leaves.clone().scale(s, s, s);
       const mk = (geo: THREE.BufferGeometry, mat: THREE.Material, cap: number) => {
         const m = new THREE.InstancedMesh(geo, mat, cap);
         m.count = 0;
@@ -103,7 +111,7 @@ export class Forest {
       this.count.far = n;
       did = true;
     }
-    if (version !== this.lastVersion || cam.distanceToSquared(this.lastPos) > 24 * 24) {
+    if (version !== this.lastVersion || cam.distanceToSquared(this.lastPos) > 16 * 16) {
       this.lastVersion = version;
       this.lastPos.copy(cam);
       for (const k of this.kinds) k.bark.count = k.leaves.count = 0;
@@ -114,7 +122,7 @@ export class Forest {
         // チャンクがまるごと遠ければ飛ばす
         const dx = Math.max(ox - cam.x, 0, cam.x - ox - 64), dz = Math.max(oz - cam.z, 0, cam.z - oz - 64);
         if (dx * dx + dz * dz > r2) continue;
-        n += this.fill(mesh, (k) => k.bark, (x, z) => (x - cam.x) * (x - cam.x) + (z - cam.z) * (z - cam.z) < r2, (k) => k.leaves);
+        n += this.fill(mesh, (k) => k.bark, (x, z, y) => (x - cam.x) * (x - cam.x) + (y - cam.y) * (y - cam.y) + (z - cam.z) * (z - cam.z) < r2, (k) => k.leaves);
       }
       for (const k of this.kinds) {
         this.upload(k.bark);
@@ -130,14 +138,14 @@ export class Forest {
   }
 
   /** タイルの木を、keep を通ったものだけ target（と also）へ足す。 */
-  private fill(mesh: THREE.Mesh, target: (k: Kind) => THREE.InstancedMesh, keep: (x: number, z: number) => boolean, also?: (k: Kind) => THREE.InstancedMesh): number {
+  private fill(mesh: THREE.Mesh, target: (k: Kind) => THREE.InstancedMesh, keep: (x: number, z: number, y: number) => boolean, also?: (k: Kind) => THREE.InstancedMesh): number {
     const tr = mesh.userData.trees as Float32Array | undefined;
     if (!tr || !tr.length) return 0;
     const ox = mesh.position.x, oz = mesh.position.z;
     let n = 0;
     for (let i = 0; i < tr.length; i += TREE_STRIDE) {
       const x = ox + tr[i], z = oz + tr[i + 2];
-      if (!keep(x, z)) continue;
+      if (!keep(x, z, tr[i + 1])) continue;
       const kind = this.kinds[tr[i + 5]];
       const m = target(kind);
       if (m.count >= m.instanceMatrix.count) continue;

@@ -247,8 +247,9 @@ function patch(mat: THREE.Material, translucent: boolean, height: number): void 
       .replace('#include <common>', '#include <common>\nuniform float uTime;\nuniform float uWind;\nuniform float uTreeH;\nuniform float uRealR;\nattribute float aSway;\nvarying vec2 vTreeXZ;')
       .replace(
         '#include <begin_vertex>',
-        // strata: 本物の木は uRealR より遠いと描かない（形を根元の 1 点に潰す）。その先は写真の板（impostor.ts）が描く
-        `${wind(translucent)}\nvTreeXZ = (modelMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xz;\nif (distance(vTreeXZ, cameraPosition.xz) > uRealR) transformed = vec3(0.0);`,
+        // strata: 本物の木は uRealR より遠いと描かない（形を根元の 1 点に潰す）。その先は写真の板（impostor.ts）が描く。
+        // 距離は高さも入れた 3D（横だけだと、上空から見下ろしても真下の木を本物で描いていた: #39）
+        `${wind(translucent)}\nvec3 treeBase = (modelMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz;\nvTreeXZ = treeBase.xz;\nif (distance(treeBase, cameraPosition) > uRealR) transformed = vec3(0.0);`,
       );
     sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec2 vTreeXZ;');
     injectIslandLight(sh, 'vTreeXZ');
