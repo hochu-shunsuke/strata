@@ -230,6 +230,11 @@ function build3d(t: Terrain, cx: number, cz: number): ChunkMesh {
     lo = Math.min(lo, c.h - t.reachDown * c.s - 4);
     hi = Math.max(hi, c.h + t.reachUp * c.s + 4);
   }
+  // 氷山の頂（最大 34m）と底は角の値に入らないことがあるので、範囲を広げておく
+  if (cols.some((c) => c.sharp)) {
+    lo = Math.min(lo, -45);
+    hi = Math.max(hi, 45);
+  }
   const ymin = Math.floor(lo / CY) * CY - CY;
   const ymax = Math.ceil(hi / CY) * CY + CY;
   const NYC = (ymax - ymin) / CY + 1;
@@ -245,9 +250,18 @@ function build3d(t: Terrain, cx: number, cz: number): ChunkMesh {
   const NY = (ymax - ymin) / V + 1;
   const d = new Float32Array(P * P * NY);
   const idx = (p: number, q: number, r: number) => (r * P + q) * P + p;
-  // 2m の点ごとの高さと伸び（角から双線形）
+  // 2m の点ごとの高さと伸び（角から双線形）。細かい崖のある形（氷山）があるチャンクは、2m の点ごとに直接計算する
   const hp = new Float32Array(P * P), sp = new Float32Array(P * P);
-  for (let q = 0; q < P; q++) {
+  const sharp = cols.some((c) => c.sharp);
+  if (sharp) {
+    const c2 = newColumn();
+    for (let q = 0; q < P; q++)
+      for (let p = 0; p < P; p++) {
+        t.column(x0 + (p - 2) * V, z0 + (q - 2) * V, c2);
+        hp[q * P + p] = c2.h;
+        sp[q * P + p] = c2.s;
+      }
+  } else for (let q = 0; q < P; q++) {
     const fz = q / 2, j = Math.min(17, Math.floor(fz)), v = fz - j;
     for (let p = 0; p < P; p++) {
       const fx = p / 2, i = Math.min(17, Math.floor(fx)), u = fx - i;
@@ -310,6 +324,15 @@ function build3d(t: Terrain, cx: number, cz: number): ChunkMesh {
         // 法線は岩から空気へ（密度が下がる向き）。格子の補間した密度の差で求めると、4m の周期で向きが揺れ、
         // 雪と岩の境が点々の模様になった。3D ノイズの傾きは正確に、高さの坂の傾きは角の値から求める。
         const hs = hsAt(cols, lx, lz);
+        if (sharp) {
+          // 2m の高さの差から傾き（角の 4m の値だと、崖の向きが升目に揃った）
+          const pi = Math.min(P - 2, Math.max(1, Math.round(fx))), qi = Math.min(P - 2, Math.max(1, Math.round(fz)));
+          hs.h = hp[qi * P + pi];
+          hs.s = sp[qi * P + pi];
+          hs.hx = (hp[qi * P + pi + 1] - hp[qi * P + pi - 1]) / (2 * V);
+          hs.hz = (hp[(qi + 1) * P + pi] - hp[(qi - 1) * P + pi]) / (2 * V);
+          hs.sx = hs.sz = 0;
+        }
         const a = (hs.h - ly) / hs.s;
         const kk = a < 0 ? 1 : 4;
         t.noise3Grad(x0 + lx, ly, z0 + lz, ng);

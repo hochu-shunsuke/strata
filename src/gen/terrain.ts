@@ -139,6 +139,8 @@ export interface Column {
   t: number;
   /** 湿り気（-1..1） */
   hum: number;
+  /** 細かい崖のある形（氷山）の所か（chunk.ts が高さを 2m ごとに直接計算する） */
+  sharp: boolean;
   /** この点が湖の円の中なら水面の高さ（m）、外なら NaN */
   lake: number;
   /** 2D の値（バイオームの選択に使う） */
@@ -160,7 +162,7 @@ export class Terrain {
   private readonly nDune: Perlin;
   private readonly nIsle: Perlin;
   private readonly lakes: Lakes;
-  private readonly baseTmp = { h: 0, s: 1, t: 0, hum: 0, lake: NaN, c: 0, e: 0, pv: 0 };
+  private readonly baseTmp = { h: 0, s: 1, t: 0, hum: 0, sharp: false, lake: NaN, c: 0, e: 0, pv: 0 };
   readonly seed: number;
   private readonly cl: Climate = { c: 0, e: 0, w: 0, pv: 0 };
 
@@ -252,63 +254,109 @@ export class Terrain {
       const t = Math.min(1, Math.max(0, (v - a) / (b - a)));
       return t * t * (3 - 2 * t);
     };
-    // 砂丘
-    // 本物の砂丘の海（エルグ）: 高さ 20〜50m・間隔 300m 前後。サバンナには出さず、もっと乾いて暑い平原（侵食度 0.45 より上。
-    // 台地＝メサの範囲に出すと地層の色になった）だけ
+    // ---- 砂丘（風が砂を運び、風下に崩れる）----
+    // 断面は左右非対称: 風上はなだらかに上がり、風下の滑り面は安息角（約 34°）で落ちる。尾根は風に直角。
+    // 高さ 20〜40m・間隔 約 300m（エルグ）。尾根の線は数百 m の揺らぎで曲げ、尾根に沿って高さを変える（ところどころ途切れる）。
+    // 乾いて暑い平原だけ（台地＝メサの範囲に出すと地層の色になった）。
     const dune = ss(-0.35, -0.6, hb) * ss(0.45, 0.7, tb) * ss(0.45, 0.65, cl.e) * ss(-0.08, 0.05, cl.c) * ss(-0.8, -0.6, cl.pv);
     if (weights) weights.dune = dune;
     if (dune > 0.01) {
-      const warp = fbm2(this.nWarp, x / 500 + 7.3, z / 500 - 2.9, 2) * 0.9;
-      const u = (x * 0.8 + z * 0.6) / 300 + warp, v = (-x * 0.6 + z * 0.8) / 1500;
-      const crest = 1 - Math.abs(this.nDune.noise2(u, v));
-      // 小さな砂の波を重ねる（大きな砂丘の背に、細かい筋）
-      const small = 1 - Math.abs(this.nDune.noise2(u * 3.7 + 11.1, v * 2.3));
-      const big = 0.6 + 0.4 * fbm2(this.nDune, x / 2500, z / 2500, 2);
-      h += dune * (38 * big * crest * crest + 4 * small * small);
+      const L = 300;
+      const warp = fbm2(this.nWarp, x / 700 + 7.3, z / 700 - 2.9, 3) * 0.6;
+      // 風は北東から（尾根は北西〜南東に並ぶ）
+      const along = (x * 0.8 + z * 0.6) / L + warp;
+      const u = along - Math.floor(along); // 0..1（0 が谷、LEE で尾根）
+      const H = (20 + 20 * (0.5 + 0.5 * fbm2(this.nDune, x / 2500, z / 2500, 2))) * (0.55 + 0.45 * (0.5 + 0.5 * this.nDune.noise2((-x * 0.6 + z * 0.8) / 600, along * 0.3)));
+      // 滑り面の幅 = 高さ ÷ tan34° ≈ 1.48H（m）→ 位相での幅
+      const lee = Math.min(0.45, (1.48 * H) / L);
+      const top = 1 - lee;
+      let prof: number;
+      if (u < top) {
+        const k = u / top;
+        prof = k * k * (1.6 - 0.6 * k); // 風上: なだらかに上がり、尾根の手前で少し丸く
+      } else {
+        const k = (u - top) / lee;
+        prof = 1 - k; // 風下: 一定の傾き（安息角）
+      }
+      // 細かい砂の筋（風紋の大きいもの）
+      const ripple = 1 - Math.abs(this.nDune.noise2(x / 35 + 11.1, z / 90));
+      h += dune * (H * prof + 1.2 * ripple);
     }
-    // フィヨルド
-    // フィヨルドの地方（寒い・山がち・海に近い）: 谷の外の山を持ち上げて壁を高くし、谷は海面より深く U 字に削る
+    // ---- フィヨルド（氷河が谷を U 字に削り、後で海が入る）----
+    // 谷の外の山を持ち上げて壁を高くする。谷は海に近いほど深く（内陸 -30m → 海の近く -140m）、入口に浅い段（敷居）。
+    // 谷の帯を削る。海に近いほど深いので、海岸を横切る谷は海とつながったフィヨルドに、内陸で閉じた谷は細長い湖になる
+    // （氷河の谷の湖。実在する）。海岸の向きに沿った入り江の線を引く案は、向きが場所ごとに回って同心円の模様になったのでやめた
     const fjRegion = ss(-0.15, -0.45, tb) * ss(-0.1, -0.4, cl.e) * ss(0.35, 0.1, cl.c) * ss(-0.12, -0.05, cl.c);
-    const fj = fjRegion * ss(-0.72, -0.92, cl.pv);
+    const inlet = 0;
+    const fj = fjRegion * Math.max(inlet, ss(-0.8, -0.95, cl.pv));
     if (weights) weights.fjord = fj;
     if (fjRegion > 0.01) {
-      h += 160 * fjRegion * ss(-0.9, -0.55, cl.pv);
-      if (fj > 0.01) h += (-55 - h) * fj;
-    }
-    // 多島海（浅い海の、まれな地方）
-    const shallow = ss(-0.6, -0.4, cl.c) * ss(-0.1, -0.2, cl.c);
-    if (shallow > 0.01) {
-      const arch = ss(0.35, 0.55, fbm2(this.nDune, x / 9000 - 40.1, z / 9000 + 12.7, 3));
-      if (arch > 0.01) {
-        const isl = fbm2(this.nIsle, x / 650, z / 650, 4);
-        if (weights) weights.arch = arch * shallow;
-        // 島は緑の丘（平たい砂州にしない）
-        const target = -8 + Math.max(0, isl + 0.02) * 220;
-        h += (target - h) * arch * shallow;
+      h += 180 * fjRegion * (1 - Math.max(inlet, ss(-0.55, -0.9, cl.pv)));
+      if (fj > 0.01) {
+        const deep = -30 - 110 * ss(0.25, -0.02, cl.c);
+        const sill = 1 - 0.75 * ss(-0.02, -0.07, cl.c) * ss(-0.12, -0.08, cl.c); // 入口の敷居（浅く）
+        h += (deep * sill - h) * fj;
       }
     }
-    // 氷山（寒い外洋）
+    // ---- 多島海（削られた丘の地形が、海面の上昇で沈む）----
+    // 島をノイズで散らすのをやめ、尾根が一方向にそろった丘の地形を作って沈める。島は沈んだ丘の頂で、尾根に沿って細長く並ぶ。
+    const shallow = ss(-0.6, -0.4, cl.c) * ss(0.05, -0.15, cl.c);
+    if (shallow > 0.01) {
+      const arch = ss(0.35, 0.55, fbm2(this.nDune, x / 9000 - 40.1, z / 9000 + 12.7, 3));
+      if (weights) weights.arch = arch * shallow;
+      if (arch > 0.01) {
+        // 尾根の向きは海岸線に沿う向き（ここでは北西〜南東に固定し、揺らぎで曲げる）
+        const w2 = fbm2(this.nIsle, x / 1500, z / 1500, 2) * 300;
+        const ridge = 1 - Math.abs(fbm2(this.nIsle, (x * 0.6 - z * 0.8 + w2) / 420, (x * 0.8 + z * 0.6) / 1600, 3));
+        const hills = ridge * ridge * 95 + erodedFbm(this.nErode, x / 500, z / 500, 4) * 22;
+        const submerge = 55;
+        h += (hills - submerge - h) * arch * shallow;
+      }
+    }
+    // ---- 氷山（棚氷が割れ目で割れて流れ出す）----
+    // 割れ目の多角形（ボロノイ）: 縁はまっすぐで角がある。頂は平らで少し傾く。大きな板はまれ、小さなかけらは多い。
     const coldSea = ss(-0.3, -0.6, tb) * ss(-0.3, -0.45, cl.c);
     if (weights) weights.ice = coldSea;
     if (coldSea > 0.01) {
-      const C = 180, gi = Math.floor(x / C), gj = Math.floor(z / C);
       let berg = -Infinity;
-      for (let dj = -1; dj <= 1; dj++)
-        for (let di = -1; di <= 1; di++) {
-          const id = Math.imul(gi + di, 73856093) ^ Math.imul(gj + dj, 19349663);
-          if (hash1(this.seed ^ 0x1ce, id) > 0.22 * coldSea) continue;
-          const px = (gi + di + 0.2 + 0.6 * hash1(this.seed ^ 0x1cf, id)) * C, pz = (gj + dj + 0.2 + 0.6 * hash1(this.seed ^ 0x1d0, id)) * C;
-          // 卓状の氷山: 頂は平らで、縁は崖。形は楕円（向きと伸びを乱数で）
-          const r = 22 + 45 * hash1(this.seed ^ 0x1d1, id), top = 6 + 24 * hash1(this.seed ^ 0x1d2, id);
-          const ang = hash1(this.seed ^ 0x1d3, id) * 3.1416, el = 1 + 1.4 * hash1(this.seed ^ 0x1d4, id);
-          const ca = 1 - (ang * ang) / 2 + (ang * ang * ang * ang) / 24, sa = ang - (ang * ang * ang) / 6 + (ang * ang * ang * ang * ang) / 120;
-          const lx = (x - px) * ca + (z - pz) * sa, lz = -(x - px) * sa + (z - pz) * ca;
-          const d = Math.sqrt((lx / el) * (lx / el) + lz * lz);
-          if (d < r) berg = Math.max(berg, top * ss(r, r * 0.88, d) - 30 * (1 - ss(r, r * 0.88, d)));
-        }
+      for (const [C, chance, topMin, topMax, salt] of [[320, 0.12, 18, 34, 0x1e0], [110, 0.3, 5, 16, 0x2e0]] as const) {
+        const v = this.voronoi(x, z, C, salt);
+        if (hash1(this.seed ^ salt, v.id) > chance * coldSea) continue;
+        // 割れ目の幅（隣のかけらとのすき間）。縁から 3m で崖を立てる
+        const gap = C * 0.06;
+        const edge = v.edge - gap;
+        if (edge <= 0) continue;
+        const top = topMin + (topMax - topMin) * hash1(this.seed ^ (salt + 1), v.id);
+        const tilt = (hash1(this.seed ^ (salt + 2), v.id) - 0.5) * 0.06;
+        const tz = top + tilt * (x - v.cx) - tilt * 0.5 * (z - v.cz);
+        berg = Math.max(berg, -30 + (tz + 30) * ss(0, 3, edge));
+      }
       if (berg > h) h = berg;
     }
     return h;
+  }
+
+  /**
+   * ボロノイ（割れ目の多角形）: 升目 C ごとに 1 つの点。一番近い点の番号・位置と、縁（2 番目に近い点との境）までのおよその距離。
+   * 境までの距離は (d2 − d1) / 2 で近似する（境が直線になる）。
+   */
+  private voronoi(x: number, z: number, C: number, salt: number): { id: number; cx: number; cz: number; edge: number } {
+    const gi = Math.floor(x / C), gj = Math.floor(z / C);
+    let d1 = Infinity, d2 = Infinity, id = 0, cx = 0, cz = 0;
+    for (let dj = -1; dj <= 1; dj++)
+      for (let di = -1; di <= 1; di++) {
+        const k = Math.imul(gi + di, 73856093) ^ Math.imul(gj + dj, 19349663);
+        const px = (gi + di + 0.1 + 0.8 * hash1(this.seed ^ (salt + 7), k)) * C, pz = (gj + dj + 0.1 + 0.8 * hash1(this.seed ^ (salt + 8), k)) * C;
+        const d = Math.sqrt((x - px) * (x - px) + (z - pz) * (z - pz));
+        if (d < d1) {
+          d2 = d1;
+          d1 = d;
+          id = k;
+          cx = px;
+          cz = pz;
+        } else if (d < d2) d2 = d;
+      }
+    return { id, cx, cz, edge: (d2 - d1) / 2 };
   }
 
   /** 湖を掘る前の column。 */
@@ -330,6 +378,8 @@ export class Terrain {
     h = this.landforms(x, z, h, tb, hb, cl);
     out.h = h;
     out.s = Math.max(3, STRETCH.at(cl));
+    // 崖の縁が 4m の格子より細かい形（氷山）がある所。チャンクは高さを 2m の点ごとに直接計算する（縁が縦にぎざぎざになった）
+    out.sharp = ss01(-0.3, -0.6, tb) * ss01(-0.3, -0.45, cl.c) > 0.01;
     // 気温は高さで下がる（750m で 1）。湿り気は大きなノイズ。どちらも形には効かない（バイオームの選択だけ、一覧 B1）
     out.t = tb - Math.max(0, h) / 750;
     out.hum = hb;
@@ -416,4 +466,9 @@ export function squeeze(d: number): number {
   return x / 2 - (x * x * x) / 24;
 }
 
-export const newColumn = (): Column => ({ h: 0, s: 1, t: 0, hum: 0, lake: NaN, c: 0, e: 0, pv: 0 });
+export const newColumn = (): Column => ({ h: 0, s: 1, t: 0, hum: 0, sharp: false, lake: NaN, c: 0, e: 0, pv: 0 });
+
+const ss01 = (a: number, b: number, v: number) => {
+  const t = Math.min(1, Math.max(0, (v - a) / (b - a)));
+  return t * t * (3 - 2 * t);
+};
