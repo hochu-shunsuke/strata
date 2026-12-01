@@ -12,6 +12,7 @@ import { type Listener, Soundscape, listenerFrom } from './audio/soundscape.ts';
 import { soundTerrain } from './audio/terrainAdapter.ts';
 import { Creatures } from './render/creatures.ts';
 import { attachStick } from './ui/touch.ts';
+import { runBench } from './ui/bench.ts';
 import { MOON_COLOR } from './render/timeOfDay.ts';
 import { REGION_N, REGION_SIZE, Water, coveredWaterMaterial } from './render/water.ts';
 import { type WeatherKind, WeatherCycle } from './render/weatherCycle.ts';
@@ -109,11 +110,17 @@ function makeScene(mode: Mode) {
 const sides = [makeScene(modeA)];
 /** 開発用: ?off=trees,grass,water,far で部分を描かない（スマホで、どれが重いかを比べる。#39） */
 const off = new Set((q.get('off') ?? '').split(',').filter(Boolean));
+function setPart(s: (typeof sides)[number], part: string, hide: boolean): void {
+  if (hide) off.add(part);
+  else off.delete(part);
+  if (part === 'trees') s.forest.group.visible = !hide;
+  if (part === 'real') s.forest.group.children.forEach((o) => { if (!(((o as THREE.Mesh).material as THREE.Material).type.startsWith('Shader'))) o.visible = !hide; });
+  if (part === 'far') s.fields.slice(1).forEach((f) => (f.group.visible = !hide));
+  if (part === 'water') s.scene.children.forEach((o) => { if ((o as THREE.Mesh).material === s.water.material) o.visible = !hide; });
+  if (part === 'grass' && hide) s.grass.layers.forEach((l) => (l.mesh.visible = false));
+}
 function applyOff(s: (typeof sides)[number]): void {
-  if (off.has('trees')) s.forest.group.visible = false;
-  if (off.has('real')) s.forest.group.children.forEach((o) => { if (!(((o as THREE.Mesh).material as THREE.Material).type.startsWith('Shader'))) o.visible = false; });
-  if (off.has('far')) s.fields.slice(1).forEach((f) => (f.group.visible = false));
-  if (off.has('water')) s.scene.children.forEach((o) => { if ((o as THREE.Mesh).material === s.water.material) o.visible = false; });
+  for (const part of [...off]) setPart(s, part, true);
 }
 if (split) sides.push(makeScene(modeB as Mode));
 sides.forEach(applyOff);
@@ -282,7 +289,8 @@ const creatures = new Creatures(sides[0].scene);
 creatures.setWorld(soundT, (x, z) => topSurface(terrain, x, z), seed);
 // ── ホーム（左下に名前と入口。後ろは自動で飛ぶ景色）──
 // ?cam= や ?hud=0（撮影・測定）ではホームを出さない
-const home = !camQ && q.get('hud') !== '0';
+const bench = q.get('bench') === '1';
+const home = !camQ && q.get('hud') !== '0' && !bench;
 if (!home) document.body.classList.remove('home');
 else controls.auto = true;
 const seedInput = document.getElementById('seed') as HTMLInputElement | null;
@@ -318,6 +326,33 @@ addEventListener('keydown', (e) => {
 });
 const stickEl = document.getElementById('stick');
 if (stickEl) attachStick(stickEl, stickEl.querySelector('.knob') as HTMLElement, controls);
+
+// 開発用の自動計測（?bench=1）: スマホで開いて待つだけ。結果は開発サーバーへ（ui/bench.ts）
+if (bench) {
+  const st = document.createElement('div');
+  st.style.cssText = 'position:fixed;left:50%;top:40%;transform:translateX(-50%);padding:10px 16px;background:rgba(10,20,30,.7);border-radius:8px;font:14px ui-sans-serif,system-ui;color:#fff;z-index:5';
+  document.body.append(st);
+  const allReady = () => sides.every((s) => s.fields.every((f) => f.count > 0 && f.pending === 0));
+  setTimeout(() => {
+    void runBench(
+      {
+        setView: (x, y, z, yaw, pitch, walk) => {
+          if (controls.walking) controls.toggleWalk();
+          controls.auto = false;
+          camera.position.set(x, y, z);
+          controls.yaw = yaw;
+          controls.pitch = pitch;
+          if (walk) controls.toggleWalk();
+        },
+        setOff: (part, hide) => sides.forEach((s) => setPart(s, part, hide)),
+        ready: allReady,
+        info: () => ({ tris: renderer.info.render.triangles, calls: renderer.info.render.calls }),
+      },
+      renderer,
+      (t) => (st.textContent = `BENCH · ${t}`),
+    );
+  }, 1500);
+}
 
 function updateCreatures(dt: number, speed: number): void {
   if (aboveGround < 300) creatures.activate();
