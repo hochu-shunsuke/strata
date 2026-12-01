@@ -140,7 +140,7 @@ export function impostorMaterial(imp: Impostor, height: number, coverage: { uCov
         vR = R; vF = F;
         vTreeXZ = ip.xz;
         // strata: 近く（uRealR より内）は本物の木が描くので、板は画面の外へ出して描かない
-        if (distance(ip.xz, cameraPosition.xz) < uRealR) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
+        if (distance(ip, cameraPosition) < uRealR) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
         vFogWorld = wp;
         vWP = wp;
         vec4 mv = viewMatrix * vec4(wp, 1.0);
