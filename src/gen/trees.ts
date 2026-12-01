@@ -8,8 +8,10 @@ import { type Terrain, newColumn } from './terrain.ts';
  * 木の置き方（一覧 E1、issue #7）。Minecraft の飾りの置き方と同じ考え方: 候補の点ごとに「数・まれさ・高さ・バイオーム」で絞る。
  * 8m の升目ごとに 1 つ候補を置き、バイオームの密度と、森の中の空き地（ノイズ）で残すか決める。点ごとに決まる（隣のチャンクを見ない）。
  */
-export const TREE_KINDS = ['round', 'keyaki', 'sugi', 'pine', 'poplar'] as const;
+export const TREE_KINDS = ['round', 'keyaki', 'sugi', 'pine', 'poplar', 'acacia', 'birch', 'dead', 'shrub', 'palm', 'cactus'] as const;
 export const K_ROUND = 0, K_KEYAKI = 1, K_SUGI = 2, K_PINE = 3, K_POPLAR = 4;
+/** 地方の木（#41） */
+export const K_ACACIA = 5, K_BIRCH = 6, K_DEAD = 7, K_SHRUB = 8, K_PALM = 9, K_CACTUS = 10;
 /** 1 本あたりの数（x, y, z, 向き, 大きさ, 種類）。x・z はチャンクの中の位置。 */
 export const TREE_STRIDE = 6;
 
@@ -20,15 +22,20 @@ interface Rule {
   scale: number;
 }
 const RULES: Partial<Record<Biome, Rule>> = {
-  [Biome.Forest]: { density: 0.45, kinds: [[K_ROUND, 0.5], [K_KEYAKI, 0.3], [K_POPLAR, 0.2]], scale: 1 },
-  [Biome.Taiga]: { density: 0.5, kinds: [[K_SUGI, 0.85], [K_PINE, 0.15]], scale: 1 },
-  [Biome.Jungle]: { density: 0.65, kinds: [[K_ROUND, 0.6], [K_KEYAKI, 0.4]], scale: 1.2 },
-  [Biome.Meadow]: { density: 0.035, kinds: [[K_ROUND, 0.5], [K_POPLAR, 0.3], [K_KEYAKI, 0.2]], scale: 1 },
-  [Biome.Savanna]: { density: 0.03, kinds: [[K_KEYAKI, 1]], scale: 0.9 },
-  [Biome.Swamp]: { density: 0.25, kinds: [[K_ROUND, 0.7], [K_POPLAR, 0.3]], scale: 0.8 },
-  [Biome.Tundra]: { density: 0.012, kinds: [[K_SUGI, 1]], scale: 0.5 },
+  // 地方に合った木（#41: 熱帯やサバンナに温帯の木が生えていた）
+  [Biome.Forest]: { density: 0.45, kinds: [[K_ROUND, 0.4], [K_KEYAKI, 0.2], [K_BIRCH, 0.2], [K_POPLAR, 0.1], [K_SHRUB, 0.1]], scale: 1 },
+  [Biome.Taiga]: { density: 0.5, kinds: [[K_SUGI, 0.7], [K_PINE, 0.1], [K_BIRCH, 0.15], [K_DEAD, 0.05]], scale: 1 },
+  [Biome.Jungle]: { density: 0.65, kinds: [[K_ROUND, 0.45], [K_KEYAKI, 0.2], [K_PALM, 0.2], [K_SHRUB, 0.15]], scale: 1.2 },
+  [Biome.Meadow]: { density: 0.035, kinds: [[K_ROUND, 0.35], [K_POPLAR, 0.2], [K_BIRCH, 0.2], [K_SHRUB, 0.25]], scale: 1 },
+  [Biome.Savanna]: { density: 0.03, kinds: [[K_ACACIA, 0.8], [K_SHRUB, 0.12], [K_DEAD, 0.08]], scale: 1 },
+  [Biome.Swamp]: { density: 0.25, kinds: [[K_ROUND, 0.4], [K_DEAD, 0.25], [K_POPLAR, 0.15], [K_SHRUB, 0.2]], scale: 0.8 },
+  [Biome.Tundra]: { density: 0.015, kinds: [[K_SUGI, 0.4], [K_DEAD, 0.2], [K_SHRUB, 0.4]], scale: 0.5 },
   [Biome.SnowyPeaks]: { density: 0.004, kinds: [[K_SUGI, 1]], scale: 0.45 },
+  [Biome.Desert]: { density: 0.008, kinds: [[K_CACTUS, 0.85], [K_DEAD, 0.15]], scale: 1 },
+  [Biome.Badlands]: { density: 0.01, kinds: [[K_CACTUS, 0.5], [K_DEAD, 0.3], [K_SHRUB, 0.2]], scale: 1 },
 };
+/** 暖かい海辺（海抜 1.5〜6m、気温 0.3 より上）は椰子。砂漠・メサの浜にも少し */
+const PALM_COAST = { density: 0.12, top: 6, warm: 0.3 };
 
 const glade = new Perlin(0x61ade);
 const pick: BiomePick = { a: Biome.Meadow, b: Biome.Meadow, mix: 0 };
@@ -67,13 +74,19 @@ export function placeTrees(
       // 森の中の空き地と、木の多い所（数百 m のまだら）。寒くなるほど減る（森林限界）
       const patch = 0.55 + 0.6 * glade.noise2(x / 260, z / 260);
       const cold = cl.t < -0.5 ? Math.max(0, 1 - (-0.5 - cl.t) / 0.25) : 1;
-      if (r0 > Math.min(1, rule.density * dens) * Math.max(0, patch) * cold) continue;
+      // 暖かい海辺は、どのバイオームでも椰子の分だけ多く残す（高さはまだ分からないので、まず緩く通して後で絞る）
+      const coastWarm = cl.c < -0.05 && cl.t > PALM_COAST.warm;
+      const keepP = Math.min(1, (rule.density + (coastWarm ? PALM_COAST.density : 0)) * dens) * Math.max(0, patch) * cold;
+      if (r0 > keepP) continue;
       if (slope(lx, lz) > 0.65) continue;
       t.column(x, z, col);
       const y = t.surfaceHeight(x, z, col);
       if (y < 1.5) continue;
       if (col.lake === col.lake && y < col.lake + 0.5) continue;
       let acc = 0, kind = rule.kinds[0][0];
+      const palm = y < PALM_COAST.top && cl.t > PALM_COAST.warm;
+      // 海辺の分で通った候補が海辺でなかったら落とす（内陸の密度は元のまま）
+      if (!palm && coastWarm && r0 > Math.min(1, rule.density * dens) * Math.max(0, patch) * cold) continue;
       for (const [k, w] of rule.kinds) {
         acc += w;
         if (r3 <= acc) {
@@ -81,6 +94,7 @@ export function placeTrees(
           break;
         }
       }
+      if (palm) kind = K_PALM;
       // 遠景の升目では 1 本で数本ぶんに見せるため少し大きく
       out.push(lx, y - 0.3, lz, r4 * 6.2832, rule.scale * (0.75 + 0.55 * hash1(seed + 5, id)) * (CELL > 8 ? 1.25 : 1), kind);
     }

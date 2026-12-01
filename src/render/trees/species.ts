@@ -122,4 +122,52 @@ export const SPECIES: SpeciesSpec[] = [
     ],
     leaf: 'broad', leafSize: 0.06, leafDensity: 16, ...PALETTE.trees.poplar, seed: 67,
   },
+  // ---- 地方の木（strata #41、2026-12-01。実在する木を Weber & Penn の数字で） ----
+  {
+    // アカシア（サバンナの傘の木）: 低い所で幹が数本に分かれて斜め上へ伸び、先で水平に広がる平たい樹冠。
+    // 高さの 1.5 倍ほど横へ広がる（細長く棚が重なった形になったので、枝を長く寝かせた）。
+    id: 'acacia', name: 'アカシア', size: 9, shape: 3, baseSize: 0.95, trunkLen: 0.42, trunkRadius: 0.035, trunkCurve: 6, lean: 3, rotate: 140,
+    levels: [
+      { n: 5, down: 58, downV: 8, len: 1.9, lenV: 0.1, curve: 30, up: 0 },
+      { n: 12, down: 85, downV: 10, len: 0.42, lenV: 0.1, curve: 0, up: -0.02 },
+    ],
+    leaf: 'pad', leafSize: 0.15, leafDensity: 9, ...PALETTE.trees.acacia, seed: 81,
+  },
+  {
+    // 白樺: 白い細い幹が頂上近くまで通り、枝は短く少し垂れる。明るい葉。
+    id: 'birch', name: '白樺', size: 15, shape: 7, baseSize: 0.3, trunkLen: 0.93, trunkRadius: 0.016, trunkCurve: 5, lean: 2, rotate: 140,
+    levels: [
+      { n: 24, down: 42, downV: 10, len: 0.3, lenV: 0.08, curve: -12, up: 0.3 },
+      { n: 5, down: 40, downV: 15, len: 0.35, lenV: 0.1, curve: 0, up: 0.1 },
+    ],
+    leaf: 'broad', leafSize: 0.065, leafDensity: 13, ...PALETTE.trees.birch, seed: 91,
+  },
+  {
+    // 枯れ木（ツンドラ・湿地・サバンナ）: 葉の無い枝だけ（葉は forest.ts で外す）。
+    id: 'dead', name: '枯れ木', size: 10, shape: 7, baseSize: 0.35, trunkLen: 0.8, trunkRadius: 0.03, trunkCurve: 14, lean: 5, rotate: 140,
+    levels: [
+      { n: 8, down: 50, downV: 15, len: 0.5, lenV: 0.15, curve: -15, up: 0.3 },
+      { n: 4, down: 45, downV: 15, len: 0.45, lenV: 0.12, curve: 10, up: 0.2 },
+    ],
+    leaf: 'broad', leafSize: 0.05, leafDensity: 1, ...PALETTE.trees.dead, seed: 101,
+  },
+  {
+    // 低木の茂み（森の縁・草原・ツンドラ）: 地面近くから枝が分かれる丸い茂み。
+    id: 'shrub', name: '低木', size: 3, shape: 1, baseSize: 0.05, trunkLen: 0.3, trunkRadius: 0.04, trunkCurve: 4, lean: 3, rotate: 140,
+    levels: [
+      { n: 8, down: 60, downV: 15, len: 0.95, lenV: 0.15, curve: -10, up: 0.35 },
+      { n: 5, down: 45, downV: 15, len: 0.45, lenV: 0.1, curve: 0, up: 0.2 },
+    ],
+    leaf: 'broad', leafSize: 0.22, leafDensity: 14, ...PALETTE.trees.shrub, seed: 111,
+  },
+  {
+    // 椰子（熱帯の浜）: 形は generatePalm。ここは色と葉の絵の種類だけ（island-maker と同じ）。
+    id: 'palm', name: '椰子', size: 11, shape: 1, baseSize: 0.3, trunkLen: 0.86, trunkRadius: 0.02, trunkCurve: 0, lean: 0, rotate: 140,
+    levels: [], leaf: 'palm', leafSize: 0.1, leafDensity: 10, ...PALETTE.trees.palm, seed: 71,
+  },
+  {
+    // サボテン（砂漠・メサ、サワロ）: 形は generateCactus。
+    id: 'cactus', name: 'サボテン', size: 7, shape: 1, baseSize: 0, trunkLen: 1, trunkRadius: 0.06, trunkCurve: 0, lean: 0, rotate: 0,
+    levels: [], leaf: 'broad', leafSize: 0.1, leafDensity: 0, ...PALETTE.trees.cactus, seed: 121,
+  },
 ];
