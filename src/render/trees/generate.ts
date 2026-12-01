@@ -427,3 +427,63 @@ export function generatePalm(sp: SpeciesSpec): TreeParts {
   }
   return { bark: bark.build(), leaves: leaves.build(), core: null, radius };
 }
+
+/** 葉の無い木の「葉」（三角形 1 枚を 1 点に潰したもの。InstancedMesh に空の形を渡さないため）。 */
+export function emptyLeaves(): THREE.BufferGeometry {
+  const m = new Mesh();
+  const o = new THREE.Vector3(), n = new THREE.Vector3(0, 1, 0), c = new THREE.Color();
+  m.vert(o, n, c, 0, 0, 0);
+  m.vert(o, n, c, 0, 0, 0);
+  m.vert(o, n, c, 0, 0, 0);
+  m.idx.push(0, 1, 2);
+  return m.build();
+}
+
+/**
+ * サボテン（サワロ、strata #41）: 太い柱と、横へ出てから上へ曲がる腕 2〜3 本。縦の稜（うね）を色の濃淡で。
+ * 高さ 1 の単位で作る（置くときに大きさを掛ける）。葉は無い。
+ */
+export function generateCactus(sp: SpeciesSpec): TreeParts {
+  const r = mulberry32(sp.seed);
+  const bark = new Mesh();
+  const base = srgb(sp.bark);
+  const RS = 10;
+  const tube = (pts: THREE.Vector3[], rad: number) => {
+    const ring0 = bark.pos.length / 3;
+    for (let i = 0; i < pts.length; i++) {
+      const p = pts[i];
+      const d = (i < pts.length - 1 ? pts[i + 1].clone().sub(p) : p.clone().sub(pts[i - 1])).normalize();
+      const a = new THREE.Vector3().crossVectors(d, Math.abs(d.y) > 0.9 ? new THREE.Vector3(1, 0, 0) : UP).normalize();
+      const b = new THREE.Vector3().crossVectors(d, a).normalize();
+      // 先は丸く細る
+      const tip = i === pts.length - 1 ? 0.55 : 1;
+      for (let k = 0; k < RS; k++) {
+        const ang = (k / RS) * Math.PI * 2;
+        const n = a.clone().multiplyScalar(Math.cos(ang)).addScaledVector(b, Math.sin(ang));
+        const rib = k % 2 === 0 ? 1.06 : 0.94;
+        bark.vert(p.clone().addScaledVector(n, rad * rib * tip), n, base.clone().multiplyScalar(k % 2 === 0 ? 1.05 : 0.8), k / RS, i, 0);
+      }
+    }
+    for (let i = 0; i < pts.length - 1; i++)
+      for (let k = 0; k < RS; k++) {
+        const a = ring0 + i * RS + k, b = ring0 + i * RS + ((k + 1) % RS), c = a + RS, d = b + RS;
+        bark.idx.push(a, b, c, b, d, c);
+      }
+  };
+  const R0 = 0.07;
+  const main: THREE.Vector3[] = [];
+  for (let i = 0; i <= 8; i++) main.push(new THREE.Vector3(0, -0.02 + (i / 8) * 1.0, 0));
+  tube(main, R0);
+  const arms = 2 + (r() < 0.5 ? 1 : 0);
+  for (let k = 0; k < arms; k++) {
+    const ang = (k / arms) * Math.PI * 2 + r() * 1.2;
+    const dx = Math.cos(ang), dz = Math.sin(ang);
+    const y0 = 0.35 + r() * 0.3, out = 0.16 + r() * 0.08, up = 0.2 + r() * 0.25;
+    const pts: THREE.Vector3[] = [];
+    // 横へ出て、肘で曲がって上へ
+    for (let i = 0; i <= 3; i++) pts.push(new THREE.Vector3(dx * out * (i / 3), y0 + 0.02 * i, dz * out * (i / 3)));
+    for (let i = 1; i <= 4; i++) pts.push(new THREE.Vector3(dx * out, y0 + 0.06 + up * (i / 4), dz * out));
+    tube(pts, R0 * 0.62);
+  }
+  return { bark: bark.build(), leaves: emptyLeaves(), core: null, radius: 0.3 };
+}

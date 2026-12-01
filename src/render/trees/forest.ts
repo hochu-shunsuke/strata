@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { K_KEYAKI, K_PINE, K_POPLAR, K_ROUND, K_SUGI, TREE_KINDS, TREE_STRIDE } from '../../gen/trees.ts';
-import { type TreeParts, VARIANTS, generateTree } from './generate.ts';
+import { type TreeParts, VARIANTS, emptyLeaves, generateCactus, generatePalm, generateTree } from './generate.ts';
 import { type Impostor, bakeImpostor, impostorGeometry, impostorMaterial } from './impostor.ts';
 import { barkMaterial, leafMaterial, leafTexture, treeLod, treeSun } from './materials.ts';
 import { SPECIES, type SpeciesSpec } from './species.ts';
@@ -17,9 +17,28 @@ import { SPECIES, type SpeciesSpec } from './species.ts';
  */
 const REAL_R = 220;
 /** 種類ごとの高さ（m、大きさ 1 のとき）。terra の樹種の大きさ。 */
-const HEIGHT = [12.5, 15, 18, 13, 18];
-const SPECIES_OF = ['round', 'keyaki', 'sugi', 'pine', 'poplar'].map((id) => SPECIES.find((s) => s.id === id)!) as SpeciesSpec[];
+const HEIGHT = [12.5, 15, 18, 13, 18, 9, 15, 10, 2.8, 11, 7];
+const SPECIES_OF = TREE_KINDS.map((id) => SPECIES.find((s) => s.id === id)!) as SpeciesSpec[];
 void K_ROUND; void K_KEYAKI; void K_SUGI; void K_PINE; void K_POPLAR;
+
+/** 種類ごとの形: [近くの本物の木, 写真を撮る元]。椰子とサボテンは専用の作り、枯れ木は葉を外す（#41）。 */
+function shapesOf(sp: SpeciesSpec): [TreeParts, TreeParts] {
+  if (sp.id === 'palm') {
+    const p = generatePalm(sp);
+    return [p, p];
+  }
+  if (sp.id === 'cactus') {
+    const c = generateCactus(sp);
+    return [c, c];
+  }
+  if (sp.id === 'dead') {
+    // 枯れ木は小枝が見えるので、近くも細かい作り（B）。葉は外す
+    const d = generateTree(sp, B);
+    d.leaves = emptyLeaves();
+    return [d, d];
+  }
+  return [generateTree(sp, L), generateTree(sp, B)];
+}
 
 interface Kind {
   bark: THREE.InstancedMesh;
@@ -46,11 +65,10 @@ export class Forest {
     const noCoverage = { uCoverage: { value: null }, uCoverageOn: { value: 0 } };
     for (let k = 0; k < TREE_KINDS.length; k++) {
       const sp = SPECIES_OF[k];
-      const parts: TreeParts = generateTree(sp, B);
+      const [light, parts] = shapesOf(sp);
       parts.leaves.computeBoundingBox();
       parts.bark.computeBoundingBox();
       const top = Math.max(parts.leaves.boundingBox!.max.y, parts.bark.boundingBox!.max.y);
-      const light: TreeParts = generateTree(sp, L);
       const s = HEIGHT[k] / top;
       const bark = light.bark.clone().scale(s, s, s);
       const leaves = light.leaves.clone().scale(s, s, s);
