@@ -21,7 +21,7 @@ export const SEA_LEVEL = 0;
 /** 川の底（海面より下。谷の帯の底に海の水が入る＝Minecraft と同じ海面の川）。 */
 const RIVER = -5;
 /** 峰の荒さの振れ幅（m）。 */
-const JAG_AMP = 60;
+const JAG_AMP = 90;
 /** 世界の天井と底（slide）。飛べる高さの上限にもなる。 */
 export const WORLD_TOP = 2000;
 export const WORLD_BOTTOM = -96;
@@ -34,11 +34,15 @@ function valley(base: number, rest: readonly [number, number][]) {
   // 谷の断面: 川（海面の下）→ 低い岸（海面の少し上）→ 谷の斜面が土台まで上がる。
   // 川筋を細い溝にすると、平らな土地に掘った溝に見えた。低地の川は広い谷底にあり、岸は低い。
   // 台地では、同じ断面が「谷底 → 崖 → 台地の上」の峡谷になる。
+  // 内陸（土台が高い所）では、谷底を海面まで落とさず高く残す（全部の谷が海面までの峡谷になるため。#41・のっぺり対策）。
+  // 海に近い所（土台 20m 未満）だけ、谷の底に海面の川が入る
+  const inl = Math.min(1, Math.max(0, (base - 20) / 40));
+  const floor = (v: number) => v + (base * 0.45 - v) * inl;
   return spline('pv', [
-    [-1, RIVER, 0],
-    [-0.965, -1.5, 0],
-    [-0.94, 1.2, 0],
-    [-0.86, 1.2 + Math.max(0, base - 1.2) * 0.3, 0],
+    [-1, floor(RIVER), 0],
+    [-0.965, floor(-1.5), 0],
+    [-0.94, floor(1.2), 0],
+    [-0.86, floor(1.2 + Math.max(0, base - 1.2) * 0.3), 0],
     ...rest.map(([pv, h]) => [pv, base + h, 0] as const),
   ]);
 }
@@ -69,11 +73,12 @@ const OFFSET = spline('c', [
   [-0.145, spline('e', [[-1, -5, 0], [-0.3, -1.5, 0]]), 0],
   [-0.13, spline('e', [[-1, 55, 0], [-0.55, 30, 0], [-0.3, 1.5, 0]]), 0],
   [-0.12, spline('e', [[-1, inland(6, 1), 0], [-0.3, inland(3, 0.3), 0]]), 0],
-  [0, inland(6, 0.8), 0],
-  [0.3, inland(30, 1.4), 0],
-  [0.7, inland(60, 2), 0],
+  // 内陸ほど土台を高く（陸の 26% が海抜 20m 未満で、低い所は必ず海の近くだった）。起伏の倍率も上げる（Tectonic の terrain_scale と同じ考え方）
+  [0, inland(14, 1.05), 0],
+  [0.3, inland(75, 1.8), 0],
+  [0.7, inland(150, 2.6), 0],
   // 奥地のまれな大山脈
-  [1.05, inland(100, 3), 0],
+  [1.05, inland(260, 3.6), 0],
 ]);
 
 /**
