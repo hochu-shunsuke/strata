@@ -186,6 +186,8 @@ if (camQ) {
   controls.yaw = ((yaw || 0) * Math.PI) / 180;
   controls.pitch = ((pitch || 0) * Math.PI) / 180;
 }
+// ?walk=1: 地面に立って始める（決まった場所を歩いて見る用）
+if (camQ && q.get('walk') === '1') controls.toggleWalk();
 if (q.get('hud') === '0') for (const id of ['hudA', 'hudB', 'auto', 'walk']) document.getElementById(id)?.remove();
 const autoBtn = document.getElementById('auto');
 const walkBtn = document.getElementById('walk');
