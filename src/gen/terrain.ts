@@ -1,6 +1,6 @@
 import { type Noised3, Perlin, erodedFbm, fbm2, fbm3, fbm3d } from './noise.ts';
 import { LAKE_CELL, Lakes } from './lake.ts';
-import { subSeed } from './rng.ts';
+import { hash1, subSeed } from './rng.ts';
 import { type Climate, spline } from './spline.ts';
 
 /**
@@ -152,6 +152,8 @@ export class Terrain {
   private readonly n3: Perlin;
   private readonly nErode: Perlin;
   private readonly nH: Perlin;
+  private readonly nDune: Perlin;
+  private readonly nIsle: Perlin;
   private readonly lakes: Lakes;
   private readonly baseTmp = { h: 0, s: 1, t: 0, hum: 0, lake: NaN, c: 0, e: 0, pv: 0 };
   readonly seed: number;
@@ -178,6 +180,8 @@ export class Terrain {
     this.n3 = new Perlin(subSeed(seed, 7));
     this.nErode = new Perlin(subSeed(seed, 8));
     this.nH = new Perlin(subSeed(seed, 9));
+    this.nDune = new Perlin(subSeed(seed, 10));
+    this.nIsle = new Perlin(subSeed(seed, 11));
     this.lakes = new Lakes(seed, (x, z) => this.baseColumn(x, z, this.baseTmp));
   }
 
@@ -221,6 +225,87 @@ export class Terrain {
     return out;
   }
 
+  /**
+   * 気候に合わせた形の飾り（#41、Minecraft に無いもの）。どれも点ごとに計算できる。
+   * - 砂丘: 暑く乾いた平らな陸に、風で並んだ砂の波（尾根のノイズを一方向に引き伸ばす。間隔 約 110m、高さ 14m まで）
+   * - フィヨルド: 寒い・山がちな・海に近い谷（峰と谷の谷の帯）を、海面より深く U 字に削る。海の水がそのまま入る
+   * - 多島海: 浅い海のまれな地方（9km のまだら）に小島を散らす
+   * - 氷山: 寒い外洋に、平らな頂の塊（180m の升目に 1 つまで）。色は color.ts が氷にする
+   */
+  /** 開発用: その点の形の飾りの重み（探す・測る用）。 */
+  landformWeights(x: number, z: number): { dune: number; fjord: number; arch: number; ice: number } {
+    const cl = { ...this.climate(x, z) };
+    const tb = fbm2(this.nT, x / 15000, z / 15000, 3) * 1.9 + 0.12;
+    const hb = fbm2(this.nH, x / 11000, z / 11000, 3) * 1.7;
+    const w = { dune: 0, fjord: 0, arch: 0, ice: 0 };
+    this.landforms(x, z, 0, tb, hb, cl, w);
+    return w;
+  }
+
+  private landforms(x: number, z: number, h: number, tb: number, hb: number, cl: Climate, weights?: { dune: number; fjord: number; arch: number; ice: number }): number {
+    const ss = (a: number, b: number, v: number) => {
+      const t = Math.min(1, Math.max(0, (v - a) / (b - a)));
+      return t * t * (3 - 2 * t);
+    };
+    // 砂丘
+    // 本物の砂丘の海（エルグ）: 高さ 20〜50m・間隔 300m 前後。サバンナには出さず、もっと乾いて暑い平原（侵食度 0.45 より上。
+    // 台地＝メサの範囲に出すと地層の色になった）だけ
+    const dune = ss(-0.35, -0.6, hb) * ss(0.45, 0.7, tb) * ss(0.45, 0.65, cl.e) * ss(-0.08, 0.05, cl.c) * ss(-0.8, -0.6, cl.pv);
+    if (weights) weights.dune = dune;
+    if (dune > 0.01) {
+      const warp = fbm2(this.nWarp, x / 500 + 7.3, z / 500 - 2.9, 2) * 0.9;
+      const u = (x * 0.8 + z * 0.6) / 300 + warp, v = (-x * 0.6 + z * 0.8) / 1500;
+      const crest = 1 - Math.abs(this.nDune.noise2(u, v));
+      // 小さな砂の波を重ねる（大きな砂丘の背に、細かい筋）
+      const small = 1 - Math.abs(this.nDune.noise2(u * 3.7 + 11.1, v * 2.3));
+      const big = 0.6 + 0.4 * fbm2(this.nDune, x / 2500, z / 2500, 2);
+      h += dune * (38 * big * crest * crest + 4 * small * small);
+    }
+    // フィヨルド
+    // フィヨルドの地方（寒い・山がち・海に近い）: 谷の外の山を持ち上げて壁を高くし、谷は海面より深く U 字に削る
+    const fjRegion = ss(-0.15, -0.45, tb) * ss(-0.1, -0.4, cl.e) * ss(0.35, 0.1, cl.c) * ss(-0.12, -0.05, cl.c);
+    const fj = fjRegion * ss(-0.72, -0.92, cl.pv);
+    if (weights) weights.fjord = fj;
+    if (fjRegion > 0.01) {
+      h += 160 * fjRegion * ss(-0.9, -0.55, cl.pv);
+      if (fj > 0.01) h += (-55 - h) * fj;
+    }
+    // 多島海（浅い海の、まれな地方）
+    const shallow = ss(-0.6, -0.4, cl.c) * ss(-0.1, -0.2, cl.c);
+    if (shallow > 0.01) {
+      const arch = ss(0.35, 0.55, fbm2(this.nDune, x / 9000 - 40.1, z / 9000 + 12.7, 3));
+      if (arch > 0.01) {
+        const isl = fbm2(this.nIsle, x / 650, z / 650, 4);
+        if (weights) weights.arch = arch * shallow;
+        // 島は緑の丘（平たい砂州にしない）
+        const target = -8 + Math.max(0, isl + 0.02) * 220;
+        h += (target - h) * arch * shallow;
+      }
+    }
+    // 氷山（寒い外洋）
+    const coldSea = ss(-0.3, -0.6, tb) * ss(-0.3, -0.45, cl.c);
+    if (weights) weights.ice = coldSea;
+    if (coldSea > 0.01) {
+      const C = 180, gi = Math.floor(x / C), gj = Math.floor(z / C);
+      let berg = -Infinity;
+      for (let dj = -1; dj <= 1; dj++)
+        for (let di = -1; di <= 1; di++) {
+          const id = Math.imul(gi + di, 73856093) ^ Math.imul(gj + dj, 19349663);
+          if (hash1(this.seed ^ 0x1ce, id) > 0.22 * coldSea) continue;
+          const px = (gi + di + 0.2 + 0.6 * hash1(this.seed ^ 0x1cf, id)) * C, pz = (gj + dj + 0.2 + 0.6 * hash1(this.seed ^ 0x1d0, id)) * C;
+          // 卓状の氷山: 頂は平らで、縁は崖。形は楕円（向きと伸びを乱数で）
+          const r = 22 + 45 * hash1(this.seed ^ 0x1d1, id), top = 6 + 24 * hash1(this.seed ^ 0x1d2, id);
+          const ang = hash1(this.seed ^ 0x1d3, id) * 3.1416, el = 1 + 1.4 * hash1(this.seed ^ 0x1d4, id);
+          const ca = 1 - (ang * ang) / 2 + (ang * ang * ang * ang) / 24, sa = ang - (ang * ang * ang) / 6 + (ang * ang * ang * ang * ang) / 120;
+          const lx = (x - px) * ca + (z - pz) * sa, lz = -(x - px) * sa + (z - pz) * ca;
+          const d = Math.sqrt((lx / el) * (lx / el) + lz * lz);
+          if (d < r) berg = Math.max(berg, top * ss(r, r * 0.88, d) - 30 * (1 - ss(r, r * 0.88, d)));
+        }
+      if (berg > h) h = berg;
+    }
+    return h;
+  }
+
   /** 湖を掘る前の column。 */
   private baseColumn(x: number, z: number, out: Column): Column {
     const cl = this.climate(x, z);
@@ -234,11 +319,15 @@ export class Terrain {
     // 侵食の模様（尾根と沢）
     const det = DETAIL.at(cl);
     if (det > 0.5) h += det * erodedFbm(this.nErode, x / 900, z / 900, 6);
+    // 気候に合わせた形の飾り（砂丘・フィヨルド・多島海・氷山、#41）。気温は高さで下げる前のもの
+    const tb = fbm2(this.nT, x / 15000, z / 15000, 3) * 1.9 + 0.12;
+    const hb = fbm2(this.nH, x / 11000, z / 11000, 3) * 1.7;
+    h = this.landforms(x, z, h, tb, hb, cl);
     out.h = h;
     out.s = Math.max(3, STRETCH.at(cl));
     // 気温は高さで下がる（750m で 1）。湿り気は大きなノイズ。どちらも形には効かない（バイオームの選択だけ、一覧 B1）
-    out.t = fbm2(this.nT, x / 15000, z / 15000, 3) * 1.9 + 0.12 - Math.max(0, h) / 750;
-    out.hum = fbm2(this.nH, x / 11000, z / 11000, 3) * 1.7;
+    out.t = tb - Math.max(0, h) / 750;
+    out.hum = hb;
     out.c = cl.c;
     out.e = cl.e;
     out.pv = cl.pv;
