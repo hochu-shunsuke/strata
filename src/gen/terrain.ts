@@ -1,4 +1,5 @@
 import { type Noised3, Perlin, erodedFbm, fbm2, fbm3, fbm3d } from './noise.ts';
+import { type ErosionParams, erosion } from './erosion.ts';
 import { LAKE_CELL, Lakes } from './lake.ts';
 import { hash1, subSeed } from './rng.ts';
 import { type Climate, spline } from './spline.ts';
@@ -20,8 +21,12 @@ import { type Climate, spline } from './spline.ts';
 export const SEA_LEVEL = 0;
 /** 川の底（海面より下。谷の帯の底に海の水が入る＝Minecraft と同じ海面の川）。 */
 const RIVER = -5;
+/** 侵食の模様の設定（深さは DETAIL のスプラインから）。一番大きい沢の間隔 1km、5 段。沢の深さは間隔の 14% まで（大きいと針の森になった） */
+const EROSION_OF = (amp: number): ErosionParams => ({ cell: 1000, octaves: 5, amp, detail: 3, fullSlope: 0.18, gain: 0.36, depthPerCell: 0.12 });
+
 /** 峰の荒さの振れ幅（m）。 */
-const JAG_AMP = 90;
+// 峰の荒さ（jaggedness）は細かいオクターブが峰に針を立てたので止め、峰の形は侵食の模様に任せる（#57）
+const JAG_AMP = 0;
 /** 世界の天井と底（slide）。飛べる高さの上限にもなる。 */
 export const WORLD_TOP = 2000;
 export const WORLD_BOTTOM = -96;
@@ -113,8 +118,9 @@ const STRETCH = spline('c', [
   [
     0.2,
     spline('e', [
-      [-1, spline('pv', [[-1, 2, 0], [-0.85, 6, 0], [0, 40, 0], [1, 90, 0]]), 0],
-      [-0.4, spline('pv', [[-1, 2, 0], [-0.85, 6, 0], [1, 45, 0]]), 0],
+      // 山の 3D の伸びは小さく（大きいと 3D ノイズの丸いこぶが山じゅうに出た: #57）
+      [-1, spline('pv', [[-1, 2, 0], [-0.85, 6, 0], [0, 14, 0], [1, 22, 0]]), 0],
+      [-0.4, spline('pv', [[-1, 2, 0], [-0.85, 6, 0], [1, 16, 0]]), 0],
       [0, spline('pv', [[-1, 2, 0], [-0.85, 18, 0]]), 0],
       [0.25, 10, 0],
       [0.4, 10, 0],
@@ -359,6 +365,18 @@ export class Terrain {
     return { id, cx, cz, edge: (d2 - d1) / 2 };
   }
 
+  /** 元の形（だいたいの高さ ＋ 峰の荒さ）だけ。侵食の模様の傾きを測るのに使う。climate() の使い回しの値を書き換える */
+  private shapeH(x: number, z: number): number {
+    const cl = this.climate(x, z);
+    let h = OFFSET.at(cl);
+    const jag = JAG.at(cl);
+    if (jag > 0) {
+      const n = fbm2(this.nJag, x / 140, z / 140, 4);
+      h += jag * JAG_AMP * (n < 0 ? n * 0.5 : n) * 2;
+    }
+    return h;
+  }
+
   /** 湖を掘る前の column。 */
   private baseColumn(x: number, z: number, out: Column): Column {
     const cl = this.climate(x, z);
@@ -370,8 +388,19 @@ export class Terrain {
       h += jag * JAG_AMP * (n < 0 ? n * 0.5 : n) * 2;
     }
     // 侵食の模様（尾根と沢）
+    // 侵食の模様（尾根と沢、#57）: 地面の傾きの向きに沿った縞を段ごとに枝分かれさせる（gen/erosion.ts）。
+    // 傾きは元の形（だいたいの高さ）を 16m ずらして測る。前は傾きを見ないノイズ（erodedFbm）で、こぶっぽかった
     const det = DETAIL.at(cl);
-    if (det > 0.5) h += det * erodedFbm(this.nErode, x / 900, z / 900, 6);
+    if (det > 0.5) {
+      const c0 = cl.c, e0 = cl.e, w0 = cl.w, pv0 = cl.pv;
+      const hx = this.shapeH(x + 16, z), hz = this.shapeH(x, z + 16);
+      cl.c = c0;
+      cl.e = e0;
+      cl.w = w0;
+      cl.pv = pv0;
+      const gx = (hx - h) / 16, gz = (hz - h) / 16;
+      h += erosion(this.seed ^ 0xe205, x, z, gx, gz, EROSION_OF(det));
+    }
     // 気候に合わせた形の飾り（砂丘・フィヨルド・多島海・氷山、#41）。気温は高さで下げる前のもの
     const tb = fbm2(this.nT, x / 15000, z / 15000, 3) * 1.9 + 0.12;
     const hb = fbm2(this.nH, x / 11000, z / 11000, 3) * 1.7;
