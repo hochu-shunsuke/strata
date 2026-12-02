@@ -1,5 +1,5 @@
 import { type Noised3, Perlin, erodedFbm, fbm2, fbm3, fbm3d } from './noise.ts';
-import { EROSION_DEFAULTS, type ErosionParams, erosion } from './erosion.ts';
+import { EROSION_DEFAULTS, type ErosionParams, erosion, erosionRidge } from './erosion.ts';
 import { LAKE_CELL, Lakes } from './lake.ts';
 import { hash1, subSeed } from './rng.ts';
 import { type Climate, spline } from './spline.ts';
@@ -187,6 +187,10 @@ export interface Column {
   sharp: boolean;
   /** この点が湖の円の中なら水面の高さ（m）、外なら NaN */
   lake: number;
+  /** 元の形の大きな尺度の傾き（±24m、m/m）。地面の色に使う */
+  slope: number;
+  /** 尾根と沢（−1 沢の底 〜 +1 尾根）。侵食の模様から。地面の色に使う */
+  ridge: number;
   /** 2D の値（バイオームの選択に使う） */
   c: number;
   e: number;
@@ -205,7 +209,7 @@ export class Terrain {
   private readonly nDune: Perlin;
   private readonly nIsle: Perlin;
   private readonly lakes: Lakes;
-  private readonly baseTmp = { h: 0, s: 1, t: 0, hum: 0, sharp: false, lake: NaN, c: 0, e: 0, pv: 0 };
+  private readonly baseTmp = newColumn();
   readonly seed: number;
   private readonly cl: Climate = { c: 0, e: 0, w: 0, pv: 0 };
 
@@ -544,18 +548,22 @@ export class Terrain {
     // 侵食の模様（尾根と沢、#57）: 地面の傾きの向きに沿った縞を段ごとに枝分かれさせる（gen/erosion.ts）。
     // 傾きは元の形を ±24m の 4 点で測る。傾きの上限で尾根が尖った線になったので、近い点（前は 16m 先との差）で測ると
     // 尾根をまたぐ数 m で向きが反転し、溝の模様が飛んで深さ 45m の穴や針が点々とできた（元の filter はなめらかな地形が前提）
+    // 元の形の傾き（±24m）。侵食の模様の向きと、地面の色（大きな尺度の急さ）に使う。
+    // shape() は climate() の入れ物を書き換えるので、値を写して戻す
+    const c0 = cl.c, e0 = cl.e, w0 = cl.w, pv0 = cl.pv;
+    const gx = (this.shape(x + 24, z) - this.shape(x - 24, z)) / 48;
+    const gz = (this.shape(x, z + 24) - this.shape(x, z - 24)) / 48;
+    cl.c = c0;
+    cl.e = e0;
+    cl.w = w0;
+    cl.pv = pv0;
+    out.slope = Math.sqrt(gx * gx + gz * gz);
+    out.ridge = pv0 < -1 ? -1 : pv0 > 1 ? 1 : pv0;
     const det = DETAIL.at(cl);
     if (det > 0.5) {
-      // shape() は climate() の入れ物を書き換えるので、値を写して戻す
-      const c0 = cl.c, e0 = cl.e, w0 = cl.w, pv0 = cl.pv;
-      const gx = (this.shape(x + 24, z) - this.shape(x - 24, z)) / 48;
-      const gz = (this.shape(x, z + 24) - this.shape(x, z - 24)) / 48;
-      cl.c = c0;
-      cl.e = e0;
-      cl.w = w0;
-      cl.pv = pv0;
       // 溝と尾根の目標は「峰と谷」（谷 −1 → 溝、峰 +1 → 尾根）
       h += erosion(this.seed ^ 0xe205, x, z, gx, gz, pv0, EROSION_OF(det));
+      out.ridge = erosionRidge;
     }
     // 気候に合わせた形の飾り（砂丘・フィヨルド・多島海・氷山、#41）。気温は高さで下げる前のもの
     const tb = fbm2(this.nT, x / 15000, z / 15000, 3) * 1.9 + 0.12;
@@ -651,7 +659,7 @@ export function squeeze(d: number): number {
   return x / 2 - (x * x * x) / 24;
 }
 
-export const newColumn = (): Column => ({ h: 0, s: 1, t: 0, hum: 0, sharp: false, lake: NaN, c: 0, e: 0, pv: 0 });
+export const newColumn = (): Column => ({ h: 0, s: 1, t: 0, hum: 0, sharp: false, lake: NaN, slope: 0, ridge: 0, c: 0, e: 0, pv: 0 });
 
 /** 一様な 3 次 B スプラインの重み（4 点、足して 1、どれも 0 以上）。 */
 const bsw = [0, 0, 0, 0];

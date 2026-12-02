@@ -79,6 +79,9 @@ export function placeTrees(
       const keepP = Math.min(1, (rule.density + (coastWarm ? PALM_COAST.density : 0)) * dens) * Math.max(0, patch) * cold;
       if (r0 > keepP) continue;
       if (slope(lx, lz) > 0.65) continue;
+      // 雪崩の通り道: 雪の降る山の、急な山腹の沢には木が育たない（森の中に縦の筋ができる）。寒い尾根は風で育たない（#57）
+      if (cl.t < 0.15 && cl.slope > 0.5 && cl.ridge < -0.35 + glade.noise2(x / 40, z / 40) * 0.15) continue;
+      if (cl.t < -0.3 && cl.ridge > 0.45) continue;
       t.column(x, z, col);
       const y = t.surfaceHeight(x, z, col);
       if (y < 1.5) continue;

@@ -69,6 +69,11 @@ const powInv = (t: number, pw: number) => {
 const smoothStart = (t: number, s: number) => (t >= s ? t - 0.5 * s : (0.5 * t * t) / s);
 
 const ph = { c: 0, s: 0, zx: 0, zz: 0 };
+/**
+ * 直前の erosion() の「尾根と沢の地図」（−1 沢の底 〜 +1 尾根、各段の値を深さで重み付けした平均）。
+ * 地面の色（雪は沢に溜まり尾根で飛ばされる・沢の底のがれ）に使う。点ごとの値なので近くと遠景で同じ
+ */
+export let erosionRidge = 0;
 
 /** Phacelle ノイズ: 向き (dx, dz)（単位）に沿う縞。c = cos の波、s = sin の波、(zx, zz) = 縞を横切る向き × 周波数（升目の単位）。 */
 function phacelle(seed: number, px: number, pz: number, dx: number, dz: number, cellScale: number, offset: number, normalization: number): void {
@@ -170,5 +175,6 @@ export function erosion(seed: number, x: number, z: number, gx: number, gz: numb
     freq *= p.lacunarity;
     roundingMult *= p.rounding[3];
   }
+  erosionRidge = magnitude > 0 ? dh / magnitude : 0;
   return dh - 0.65 * magnitude;
 }
