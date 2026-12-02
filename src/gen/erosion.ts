@@ -10,6 +10,7 @@
  * - 決定性のため sin・cos・exp を使わず、四則演算と floor だけの近似（下の fcos・fsin・fexp）。docs/traps.md
  * - 乱数は strata の hash1
  * - 座標は m。高さ・傾きも m と m/m。fadeTarget（谷 −1 〜 峰 +1）は呼ぶ側が渡す
+ * - abs・符号・max を滑らかな形に（2m のメッシュで描けない折れ目を作らない）
  *
  * 仕組み: 地面の傾きの向きに沿った縞（Phacelle ノイズ: 4×4 の升目の中心をずらして混ぜた cos/sin の波）を、段ごとに細かくしながら
  * 前の段の溝の向きを足して重ねる → 枝分かれする沢と尾根。平らな所・前の段の尾根と谷の筋では、高さに応じた目標（fadeTarget）へ寄せる。
@@ -17,6 +18,10 @@
 import { hash1 } from './rng.ts';
 
 const TAU = 6.283185307179586;
+/** 折れ目を丸める幅（abs・符号・max を滑らかにする）。 */
+const SMOOTH = 0.05;
+/** 尾根と溝の丸みの最小の幅（m）。2m のメッシュの 3 マス分。 */
+const ROUND_MIN = 6;
 
 /** cos（周期を [-π, π] に戻してから多項式。誤差 1e-6 ほど）。 */
 export function fcos(x: number): number {
@@ -96,7 +101,9 @@ function phacelle(seed: number, px: number, pz: number, dx: number, dz: number, 
       cz += fsin(a) * w;
     }
   const ixp = wsum > 0 ? cx / wsum : 0, izp = wsum > 0 ? cz / wsum : 0;
-  const mag = Math.max(1 - normalization, Math.sqrt(ixp * ixp + izp * izp));
+  // 正規化の下限を滑らかな max で（そのままの max は折れ目を作る）
+  const lo = 1 - normalization, len = Math.sqrt(ixp * ixp + izp * izp);
+  const mag = 0.5 * (lo + len + Math.sqrt((len - lo) * (len - lo) + SMOOTH * SMOOTH));
   ph.c = ixp / mag;
   ph.s = izp / mag;
   ph.zx = sx;
@@ -138,10 +145,10 @@ export const EROSION_DEFAULTS: Omit<ErosionParams, 'scale' | 'strength'> = {
 };
 
 /**
- * 高さ h（m）・傾き (gx, gz)（m/m）・高さの目標 fadeTarget（谷 −1 〜 峰 +1）から、侵食の足し分（m）と、
+ * 高さ h（m）・傾き (gx, gz)（m/m）・曲がり curv（ヘッセ行列の大きさ、1/m）・高さの目標 fadeTarget（谷 −1 〜 峰 +1）から、侵食の足し分（m）と、
  * 平均を戻す分（magnitude × −0.65。全体が上がりすぎないように、元の C# 版の TerrainHeightOffset と同じ）を足した値を返す。
  */
-export function erosion(seed: number, x: number, z: number, gx: number, gz: number, fadeTarget: number, p: ErosionParams): number {
+export function erosion(seed: number, x: number, z: number, gx: number, gz: number, curv: number, fadeTarget: number, p: ErosionParams): number {
   let strength = p.strength * p.scale;
   let fade = Math.max(-1, Math.min(1, fadeTarget));
   let freq = 1 / (p.scale * p.cellScale);
@@ -150,6 +157,13 @@ export function erosion(seed: number, x: number, z: number, gx: number, gz: numb
   let roundingMult = 1;
   const roundingForInput = (p.rounding[1] + (p.rounding[0] - p.rounding[1]) * clamp01(fade + 0.5)) * p.rounding[2];
   let combiMask = easeOut(smoothStart(slopeLength * p.onset[0], roundingForInput * p.onset[0]));
+  // 向きの確かさ（#57）: 縞の位相は数百 m 先の升目の中心から測るので、坂の向きが 1 rad 回ると位相は k × r（r ≈ 1.5 升）動く。
+  // 向きの回る速さは 曲がり / 傾き（θ' = |H| / |∇h|）。これによる位相の動きが縞そのものの細かさ（約 4k/m）を越える所
+  // （台地の頂・尾根の線。水の流れる向きが決まらない所で、本物の沢もできない）は、模様を消して元の形のままにする。
+  // 前はここで縞が数 m で跳び、尾根の上に薄いひれ（杭の列）が立った
+  const thetaMax = 4 / (1.5 * p.scale * p.cellScale);
+  const th = curv / slopeLength / thetaMax;
+  combiMask *= 1 / (1 + th * th);
   // 溝の向き: 元の傾きと「仮の傾き」を混ぜる
   let gsx = gx + ((gx / slopeLength) * p.assumedSlope[0] - gx) * p.assumedSlope[1];
   let gsz = gz + ((gz / slopeLength) * p.assumedSlope[0] - gz) * p.assumedSlope[1];
@@ -159,8 +173,10 @@ export function erosion(seed: number, x: number, z: number, gx: number, gz: numb
     const ndx = gl > 1e-10 ? gsx / gl : 0, ndz = gl > 1e-10 ? gsz / gl : 0;
     phacelle(seed + o * 7919, x * freq, z * freq, ndx, ndz, p.cellScale, 0.25, p.normalization);
     const zx = ph.zx * -freq, zz = ph.zz * -freq;
-    const sloping = Math.abs(ph.s);
-    const sgn = ph.s >= 0 ? 1 : -1;
+    // |s| と s の符号を滑らかに（元の式は abs と符号で、溝の底と尾根に幅 1〜2m の折れ目を作り、2m のメッシュでぎざぎざになった。#57）
+    const rs = Math.sqrt(ph.s * ph.s + SMOOTH * SMOOTH);
+    const sloping = rs;
+    const sgn = ph.s / rs;
     gsx += sgn * zx * strength * p.gullyWeight;
     gsz += sgn * zz * strength * p.gullyWeight;
     // 高さだけ使う（傾きの足し分は出さない）
@@ -168,7 +184,11 @@ export function erosion(seed: number, x: number, z: number, gx: number, gz: numb
     dh += faded * strength;
     magnitude += strength;
     fade = faded;
-    const roundingForOctave = (p.rounding[1] + (p.rounding[0] - p.rounding[1]) * clamp01(ph.c + 0.5)) * roundingMult;
+    // 丸みの下限: 尾根と溝の折れの幅を ROUND_MIN m より細くしない。この段の波長は 1 / (cellScale × freq) m で、
+    // 縞の値 s が 1m で進む量は、升目の波を混ぜて正規化するので 2π / 波長 の約 4 倍（測った値: 波長 500m で 0.05/m）。
+    // 元の値（波長に対する割合）だと細かい段ほど幅数 m のナイフになり、2m のメッシュでぎざぎざになった（#57）
+    const roundMin = (4 * TAU * ROUND_MIN * p.cellScale * freq) / p.onset[1];
+    const roundingForOctave = Math.max(roundMin, (p.rounding[1] + (p.rounding[0] - p.rounding[1]) * clamp01(ph.c + 0.5)) * roundingMult);
     const newMask = easeOut(smoothStart(sloping * p.onset[1], roundingForOctave * p.onset[1]));
     combiMask = powInv(combiMask, p.detail) * newMask;
     strength *= p.gain;

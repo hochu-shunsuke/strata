@@ -28,6 +28,8 @@ const RIVER = -5;
  * 重なった横の傾きが EROSION_SLOPE を越えないよう、1 段目の深さに上限を置く（前は 100m で 1.75 まで重なり、針と刃が並んだ。#57）
  */
 const EROSION_SLOPE = 0.55;
+/** 侵食の模様の向き・効かせ方を測る幅（m）。 */
+const EROSION_STENCIL = 128;
 const EROSION_SCALE = 500;
 const EROSION_GAIN = 0.35;
 const EROSION_DEPTH_MAX = (() => {
@@ -526,7 +528,8 @@ export class Terrain {
 
   /** 湖を掘る前の column。 */
   private baseColumn(x: number, z: number, out: Column): Column {
-    let h = this.shape(x, z);
+    const s0 = this.shape(x, z);
+    let h = s0;
     // 谷底の帯: 格子でならした形では、細い川筋・谷底が埋まる。谷の線（w = 0 と |w| = 4/3）までの距離 d（m）を w / |∇w| で見積もり
     // （線の近くでだけ正確。遠くで使うと見積もりが揺れて崖になった）、線の上ではスプラインの谷底の高さ hV まで下げ、
     // 埋まった深さの 2 倍の幅でなだらかに元へ戻す（坂は 1.5 × 深さ / 幅 ≦ 0.75）。直すのは格子より細い分（24m まで）だけ:
@@ -548,14 +551,19 @@ export class Terrain {
         h -= depth * (1 - t * t * (3 - 2 * t));
       }
     }
-    // 侵食の模様（尾根と沢、#57）: 地面の傾きの向きに沿った縞を段ごとに枝分かれさせる（gen/erosion.ts）。
-    // 傾きは元の形を ±24m の 4 点で測る。傾きの上限で尾根が尖った線になったので、近い点（前は 16m 先との差）で測ると
-    // 尾根をまたぐ数 m で向きが反転し、溝の模様が飛んで深さ 45m の穴や針が点々とできた（元の filter はなめらかな地形が前提）
-    // 元の形の傾き（±24m）。侵食の模様の向きと、地面の色（大きな尺度の急さ）に使う。
+    // 元の形の傾き（±24m）: 地面の色（大きな尺度の急さ）に使う。
+    // 侵食の模様の向きと効かせ方は、もっと広く（±128m）測った傾きと曲がりから決める。模様を左右するものが模様より速く変わると、
+    // 縞の位置や効き方が数 m で跳んで、ひれ（杭の列）や急な段になった（#57。±16m・±24m で踏んだ）。
     // shape() は climate() の入れ物を書き換えるので、値を写して戻す
     const c0 = cl.c, e0 = cl.e, w0 = cl.w, pv0 = cl.pv;
     const gx = (this.shape(x + 24, z) - this.shape(x - 24, z)) / 48;
     const gz = (this.shape(x, z + 24) - this.shape(x, z - 24)) / 48;
+    const R = EROSION_STENCIL;
+    const sxp = this.shape(x + R, z), sxm = this.shape(x - R, z), szp = this.shape(x, z + R), szm = this.shape(x, z - R);
+    const sxz = this.shape(x + R, z + R);
+    const ex = (sxp - sxm) / (2 * R), ez = (szp - szm) / (2 * R);
+    const hxx = (sxp - 2 * s0 + sxm) / (R * R), hzz = (szp - 2 * s0 + szm) / (R * R), hxz = (sxz - sxp - szp + s0) / (R * R);
+    const curv = Math.sqrt(hxx * hxx + hzz * hzz + 2 * hxz * hxz);
     cl.c = c0;
     cl.e = e0;
     cl.w = w0;
@@ -565,7 +573,7 @@ export class Terrain {
     const det = DETAIL.at(cl);
     if (det > 0.5) {
       // 溝と尾根の目標は「峰と谷」（谷 −1 → 溝、峰 +1 → 尾根）
-      h += erosion(this.seed ^ 0xe205, x, z, gx, gz, pv0, EROSION_OF(det));
+      h += erosion(this.seed ^ 0xe205, x, z, ex, ez, curv, pv0, EROSION_OF(det));
       out.ridge = erosionRidge;
     }
     // 岩場の段（差別侵食、gen/strata.ts）: 層のある岩の地方の、急な山腹だけ。谷底と緩い所には出さない

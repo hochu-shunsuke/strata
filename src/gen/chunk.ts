@@ -159,7 +159,10 @@ export function buildFar(t: Terrain, level: number, tx: number, tz: number): Chu
       return Math.sqrt(gx * gx + gz * gz);
     }, 16);
   }
-  return { positions, normals, colors, indices, trees, ...lakeWater(lk, h, FN, step, 0, 0, P, 1) };
+  // 縁の垂れ幕（一段粗い遠景との割れ目を塞ぐ）
+  const sp = Array.from(positions), sn = Array.from(normals), sc = Array.from(colors), si = Array.from(indices);
+  skirts(sp, sn, sc, si, step * 1.5);
+  return { positions: new Float32Array(sp), normals: new Float32Array(sn), colors: new Float32Array(sc), indices: new Uint32Array(si), trees, ...lakeWater(lk, h, FN, step, 0, 0, P, 1) };
 }
 
 // ---------- 高さマップ ----------
@@ -225,14 +228,27 @@ function buildHeight(t: Terrain, cx: number, cz: number): ChunkMesh {
 function build3d(t: Terrain, cx: number, cz: number): ChunkMesh {
   const x0 = cx * CHUNK, z0 = cz * CHUNK;
   const cols = corners(t, x0, z0);
+  // 高さと伸びは 2m の点ごとに直接計算する（p = 0..N+4、x = x0 + (p-2)*2）。4m の角から双線形でつなぐと、格子に斜めの
+  // 尖った尾根が 4m ごとのジグザグ（のこぎりの歯）になった（#57）。偶数番目の点は角と同じ場所なので角の値を使う
+  const P = N + 5;
+  const hp = new Float32Array(P * P), sp = new Float32Array(P * P);
+  {
+    const c2 = newColumn();
+    for (let q = 0; q < P; q++)
+      for (let p = 0; p < P; p++) {
+        const c = (p & 1) === 0 && (q & 1) === 0 ? cols[(q >> 1) * 19 + (p >> 1)] : t.column(x0 + (p - 2) * V, z0 + (q - 2) * V, c2);
+        hp[q * P + p] = c.h;
+        sp[q * P + p] = c.s;
+      }
+  }
   // 縦の範囲: ノイズは地面を上へ最大 S×reachUp、下へ S×reachDown しか動かさない（地面の下は坂が 4 倍）。格子に揃える。
   // 範囲を狭く見積もると、上が切れて平らな塊と穴になる（一度踏んだ）。
   let lo = Infinity, hi = -Infinity;
-  for (const c of cols) {
-    lo = Math.min(lo, c.h - t.reachDown * c.s - 4);
-    hi = Math.max(hi, c.h + t.reachUp * c.s + 4);
+  for (let k = 0; k < P * P; k++) {
+    lo = Math.min(lo, hp[k] - t.reachDown * sp[k] - 4);
+    hi = Math.max(hi, hp[k] + t.reachUp * sp[k] + 4);
   }
-  // 氷山の頂（最大 34m）と底は角の値に入らないことがあるので、範囲を広げておく
+  // 氷山の頂（最大 34m）と底は 2m の点の間に入ることがあるので、範囲を広げておく
   if (cols.some((c) => c.sharp)) {
     lo = Math.min(lo, -45);
     hi = Math.max(hi, 45);
@@ -248,30 +264,9 @@ function build3d(t: Terrain, cx: number, cz: number): ChunkMesh {
       for (let k = 0; k < NYC; k++) dc[(k * 19 + j) * 19 + i] = t.noise3(x, ymin + k * CY, z);
     }
   // 2m の点（p = 0..N+4、x = x0 + (p-2)*2）へ三線形補間
-  const P = N + 5;
   const NY = (ymax - ymin) / V + 1;
   const d = new Float32Array(P * P * NY);
   const idx = (p: number, q: number, r: number) => (r * P + q) * P + p;
-  // 2m の点ごとの高さと伸び（角から双線形）。細かい崖のある形（氷山）があるチャンクは、2m の点ごとに直接計算する
-  const hp = new Float32Array(P * P), sp = new Float32Array(P * P);
-  const sharp = cols.some((c) => c.sharp);
-  if (sharp) {
-    const c2 = newColumn();
-    for (let q = 0; q < P; q++)
-      for (let p = 0; p < P; p++) {
-        t.column(x0 + (p - 2) * V, z0 + (q - 2) * V, c2);
-        hp[q * P + p] = c2.h;
-        sp[q * P + p] = c2.s;
-      }
-  } else for (let q = 0; q < P; q++) {
-    const fz = q / 2, j = Math.min(17, Math.floor(fz)), v = fz - j;
-    for (let p = 0; p < P; p++) {
-      const fx = p / 2, i = Math.min(17, Math.floor(fx)), u = fx - i;
-      const a = cols[j * 19 + i], b = cols[j * 19 + i + 1], c = cols[(j + 1) * 19 + i], e = cols[(j + 1) * 19 + i + 1];
-      hp[q * P + p] = (a.h + (b.h - a.h) * u) * (1 - v) + (c.h + (e.h - c.h) * u) * v;
-      sp[q * P + p] = (a.s + (b.s - a.s) * u) * (1 - v) + (c.s + (e.s - c.s) * u) * v;
-    }
-  }
   for (let r = 0; r < NY; r++) {
     const fy = (r * V) / CY;
     const k = Math.min(NYC - 2, Math.floor(fy)), w = fy - k;
@@ -292,7 +287,7 @@ function build3d(t: Terrain, cx: number, cz: number): ChunkMesh {
       }
     }
   }
-  // 面の頂点: 符号が変わる箱ごとに 1 つ（辺の交点の平均）。使う箱は 1..N+1。
+  // 面の頂点: 符号が変わる箱ごとに 1 つ（辺の交点の平均）。使う箱は 0..N+2（面を 1 マス外まで: 下の四角形を参照）。
   const C = P - 1; // 箱の数（横）
   const vid = new Int32Array(C * C * (NY - 1)).fill(-1);
   const cid = (i: number, j: number, k: number) => (k * C + j) * C + i;
@@ -302,8 +297,8 @@ function build3d(t: Terrain, cx: number, cz: number): ChunkMesh {
   const tmp = new Float32Array(3);
 
   for (let k = 0; k < NY - 1; k++)
-    for (let j = 1; j <= N + 1; j++)
-      for (let i = 1; i <= N + 1; i++) {
+    for (let j = 0; j <= N + 2; j++)
+      for (let i = 0; i <= N + 2; i++) {
         let mask = 0;
         for (let c = 0; c < 8; c++) {
           const v = d[idx(i + (c & 1), j + ((c >> 1) & 1), k + (c >> 2))];
@@ -326,14 +321,18 @@ function build3d(t: Terrain, cx: number, cz: number): ChunkMesh {
         // 法線は岩から空気へ（密度が下がる向き）。格子の補間した密度の差で求めると、4m の周期で向きが揺れ、
         // 雪と岩の境が点々の模様になった。3D ノイズの傾きは正確に、高さの坂の傾きは角の値から求める。
         const hs = hsAt(cols, lx, lz);
-        if (sharp) {
-          // 2m の高さの差から傾き（角の 4m の値だと、崖の向きが升目に揃った）
-          const pi = Math.min(P - 2, Math.max(1, Math.round(fx))), qi = Math.min(P - 2, Math.max(1, Math.round(fz)));
-          hs.h = hp[qi * P + pi];
-          hs.s = sp[qi * P + pi];
-          hs.hx = (hp[qi * P + pi + 1] - hp[qi * P + pi - 1]) / (2 * V);
-          hs.hz = (hp[(qi + 1) * P + pi] - hp[(qi - 1) * P + pi]) / (2 * V);
-          hs.sx = hs.sz = 0;
+        {
+          // 2m の点の高さから、双線形で高さと傾き（角の 4m の値だと、崖の向きが升目に揃った）。
+          // 一番近い点の値をそのまま使うと、頂点の高さとずれて坂の折れ（地面の下 4 倍）の側が頂点ごとに入れ替わり、点々の模様になった
+          const gx = Math.min(P - 1.001, Math.max(0, fx)), gz = Math.min(P - 1.001, Math.max(0, fz));
+          const pi = Math.floor(gx), qi = Math.floor(gz), u = gx - pi, v = gz - qi;
+          const k00 = qi * P + pi, k10 = k00 + 1, k01 = k00 + P, k11 = k01 + 1;
+          hs.h = (hp[k00] + (hp[k10] - hp[k00]) * u) * (1 - v) + (hp[k01] + (hp[k11] - hp[k01]) * u) * v;
+          hs.s = (sp[k00] + (sp[k10] - sp[k00]) * u) * (1 - v) + (sp[k01] + (sp[k11] - sp[k01]) * u) * v;
+          hs.hx = ((hp[k10] - hp[k00]) * (1 - v) + (hp[k11] - hp[k01]) * v) / V;
+          hs.hz = ((hp[k01] - hp[k00]) * (1 - u) + (hp[k11] - hp[k10]) * u) / V;
+          hs.sx = ((sp[k10] - sp[k00]) * (1 - v) + (sp[k11] - sp[k01]) * v) / V;
+          hs.sz = ((sp[k01] - sp[k00]) * (1 - u) + (sp[k11] - sp[k10]) * u) / V;
         }
         const a = (hs.h - ly) / hs.s;
         const kk = a < 0 ? 1 : 4;
@@ -360,9 +359,12 @@ function build3d(t: Terrain, cx: number, cz: number): ChunkMesh {
     if (n * want >= 0) ind.push(a, b, c, a, c, e);
     else ind.push(a, c, b, a, e, c);
   };
+  // 四角形はチャンクの外へ 1 マス（2m）ずつはみ出して出す。面の頂点は箱の中に置かれるので、ちょうどで切ると
+  // 縁がチャンクの境より内側で終わり、遠景が描かない境の外側との間に隙間ができて空が白い線に見えた（#57）。
+  // 隣も近くのチャンクなら、はみ出した分は隣とまったく同じ三角形・同じ色なので見た目は変わらない
   for (let k = 0; k < NY - 1; k++)
-    for (let q = 2; q <= N + 1; q++)
-      for (let p = 2; p <= N + 1; p++) {
+    for (let q = 1; q <= N + 2; q++)
+      for (let p = 1; p <= N + 2; p++) {
         const d0 = d[idx(p, q, k)];
         const s0 = d0 > 0;
         if (k >= 1) {
@@ -381,6 +383,7 @@ function build3d(t: Terrain, cx: number, cz: number): ChunkMesh {
     const g = hsAt(cols, lx, lz);
     return Math.sqrt(g.hx * g.hx + g.hz * g.hz);
   });
+  skirts(pos, nor, colArr, ind, SKIRT_NEAR);
   return {
     trees,
     ...lakeWater(lk, hh, 16, CXZ, 0, 0, 19, 1),
@@ -389,4 +392,33 @@ function build3d(t: Terrain, cx: number, cz: number): ChunkMesh {
     colors: new Float32Array(colArr),
     indices: new Uint32Array(ind),
   };
+}
+
+/**
+ * 縁の垂れ幕（スカート）: メッシュの縁（三角形 1 つだけが使う辺）から真下へ depth m の壁を垂らす。
+ * 近くのチャンク（2m）と遠景（16m・64m）は同じ場所でも高さが少し違い、境目の隙間から奥の空が白い線に見えた（#57）。
+ * 地形の LOD の割れ目の定番の塞ぎ方。隣も同じ細かさなら壁は地面の下に隠れる
+ */
+const SKIRT_NEAR = 24;
+function skirts(pos: number[], nor: number[], col: number[], ind: number[], depth: number): void {
+  const use = new Map<number, number>();
+  const K = 1048576;
+  const key = (a: number, b: number) => (a < b ? a * K + b : b * K + a);
+  for (let i = 0; i < ind.length; i++) {
+    const k = key(ind[i], ind[i - (i % 3) + ((i % 3) + 1) % 3]);
+    use.set(k, (use.get(k) ?? 0) + 1);
+  }
+  const n = ind.length;
+  for (let t = 0; t < n; t += 3)
+    for (let e = 0; e < 3; e++) {
+      const a = ind[t + e], b = ind[t + ((e + 1) % 3)];
+      if (use.get(key(a, b)) !== 1) continue;
+      // 三角形の向きで a → b。隣の面は b → a で回るので、壁は b, a, a', b'
+      const a2 = pos.length / 3;
+      pos.push(pos[a * 3], pos[a * 3 + 1] - depth, pos[a * 3 + 2], pos[b * 3], pos[b * 3 + 1] - depth, pos[b * 3 + 2]);
+      nor.push(nor[a * 3], nor[a * 3 + 1], nor[a * 3 + 2], nor[b * 3], nor[b * 3 + 1], nor[b * 3 + 2]);
+      col.push(col[a * 3], col[a * 3 + 1], col[a * 3 + 2], col[b * 3], col[b * 3 + 1], col[b * 3 + 2]);
+      const b2 = a2 + 1;
+      ind.push(b, a, a2, b, a2, b2);
+    }
 }
