@@ -31,19 +31,21 @@ const pick: BiomePick = { a: Biome.Meadow, b: Biome.Meadow, mix: 0 };
 export function buildGrassMap(t: Terrain, x0: number, z0: number, n: number, step: number): GrassMap {
   const heights = new Float32Array(n * n), cover = new Float32Array(n * n * 4), albedo = new Float32Array(n * n * 4);
   const col = newColumn();
-  const clim = { t: 0, hum: 0, c: 0, e: 0 };
+  const clim = { t: 0, hum: 0, c: 0, e: 0, slope: 0, ridge: 0 };
   const lake = new Float32Array(n * n);
-  const T = new Float32Array(n * n * 4);
+  const T = new Float32Array(n * n * 6);
   for (let j = 0; j < n; j++)
     for (let i = 0; i < n; i++) {
       const x = x0 + i * step, z = z0 + j * step, k = j * n + i;
       t.column(x, z, col);
       heights[k] = t.surfaceHeight(x, z, col);
       lake[k] = col.lake;
-      T[k * 4] = col.t;
-      T[k * 4 + 1] = col.hum;
-      T[k * 4 + 2] = col.c;
-      T[k * 4 + 3] = col.e;
+      T[k * 6] = col.t;
+      T[k * 6 + 1] = col.hum;
+      T[k * 6 + 2] = col.c;
+      T[k * 6 + 3] = col.e;
+      T[k * 6 + 4] = col.slope;
+      T[k * 6 + 5] = col.ridge;
     }
   const tmp = new Float32Array(3);
   for (let j = 0; j < n; j++)
@@ -52,10 +54,12 @@ export function buildGrassMap(t: Terrain, x0: number, z0: number, n: number, ste
       const hx = heights[j * n + Math.min(n - 1, i + 1)] - heights[j * n + Math.max(0, i - 1)];
       const hz = heights[Math.min(n - 1, j + 1) * n + i] - heights[Math.max(0, j - 1) * n + i];
       const ny = (2 * step) / Math.sqrt(hx * hx + hz * hz + 4 * step * step);
-      clim.t = T[k * 4];
-      clim.hum = T[k * 4 + 1];
-      clim.c = T[k * 4 + 2];
-      clim.e = T[k * 4 + 3];
+      clim.t = T[k * 6];
+      clim.hum = T[k * 6 + 1];
+      clim.c = T[k * 6 + 2];
+      clim.e = T[k * 6 + 3];
+      clim.slope = T[k * 6 + 4];
+      clim.ridge = T[k * 6 + 5];
       colorAt(t.seed, x, y, z, ny, clim, tmp, 0);
       albedo[k * 4] = tmp[0];
       albedo[k * 4 + 1] = tmp[1];

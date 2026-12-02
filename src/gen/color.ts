@@ -106,6 +106,10 @@ export interface ClimateAt {
   hum: number;
   c: number;
   e: number;
+  /** 大きな尺度の傾き（±24m、m/m） */
+  slope: number;
+  /** 尾根と沢（−1 沢の底 〜 +1 尾根） */
+  ridge: number;
 }
 
 function mixInto(out: RGB, c: RGB, k: number): void {
@@ -116,9 +120,46 @@ function mixInto(out: RGB, c: RGB, k: number): void {
 
 const acc: RGB = [0, 0, 0];
 const tmpA: RGB = [0, 0, 0];
+const tmpB: RGB = [0, 0, 0];
 
-/** 1 つのバイオームの地面の層の色。 */
-function layered(seed: number, bi: Biome, y: number, ny: number, cl: ClimateAt, n1: number, n2: number, out: RGB): void {
+/**
+ * 岩の色（#57 山の質感）。どれも成り立ちから:
+ * - 岩の種類は地方ごと（6km のまだら）: 花崗岩（灰）〜 石灰岩（明るい灰白）〜 片岩（暗い）。乾いた所は赤み（バイオームの岩色）
+ * - 地層: 堆積した層は厚さがばらばらで、少し傾いている（地方ごとに数度）。層ごとに明るさが違い、硬い層は明るく張り出す
+ */
+const GRANITE = lin(0x86837c);
+const LIMESTONE = lin(0xb0aa9c);
+const SCHIST = lin(0x5b5751);
+function rockColor(seed: number, bi: Biome, x: number, y: number, z: number, n1: number, n2: number, out: RGB): RGB {
+  const b = ROCK[bi];
+  const kind = tint.noise2(x / 6000 + 3.7, z / 6000 - 8.1);
+  const ref = kind < 0 ? GRANITE : LIMESTONE;
+  const k1 = sstep(0, 0.6, Math.abs(kind));
+  out[0] = b[0] + (ref[0] - b[0]) * k1 * 0.6;
+  out[1] = b[1] + (ref[1] - b[1]) * k1 * 0.6;
+  out[2] = b[2] + (ref[2] - b[2]) * k1 * 0.6;
+  const dark = sstep(0.35, 0.6, tint.noise2(x / 4000 - 12.2, z / 4000 + 5.5));
+  if (dark > 0) mixInto(out, SCHIST, dark * 0.7);
+  // 地層: 傾いた面の高さ s で層を数える。層の厚さは 2〜9m でばらばら（整数の層番号から乱数）
+  const dipX = tint.noise2(x / 9000 + 1.1, z / 9000) * 0.12, dipZ = tint.noise2(x / 9000, z / 9000 + 7.3) * 0.12;
+  const sl = y + x * dipX + z * dipZ + n1 * 2.5;
+  const L = Math.floor(sl / 5.5);
+  const r = mulberry32((seed ^ Math.imul(L, 0x2c1b3c6d)) >>> 0)();
+  const v = 0.82 + r * 0.32 + n2 * 0.08;
+  out[0] *= v;
+  out[1] *= v;
+  out[2] *= v;
+  return out;
+}
+
+/**
+ * 1 つのバイオームの地面の層の色（#57 山の質感）。上から:
+ * 1. 土が載るか: 急な所（およそ 37° より急）は土が保てず岩が出る。大きな尺度で急な山腹・寒い所の尾根（風で土が飛ぶ）も岩
+ * 2. がれ（崖錐）: 岩の出る急な山腹の、沢の底の中くらいの傾き（25〜40°）に、上の岩から落ちた石が溜まる
+ * 3. 雪: 寒さ（気温は高さで下がる）× 斜面が保てるか（50° 前後より急だと雪崩で落ちる）。
+ *    沢には吹き溜まり・雪崩で溜まり、尾根は風で飛ばされる（沢ほど寒い所と同じに扱う）
+ */
+function layered(seed: number, bi: Biome, x: number, y: number, z: number, ny: number, cl: ClimateAt, n1: number, n2: number, out: RGB): void {
   const g = GROUND[bi];
   out[0] = g[0];
   out[1] = g[1];
@@ -128,26 +169,34 @@ function layered(seed: number, bi: Biome, y: number, ny: number, cl: ClimateAt, 
   out[0] *= v;
   out[1] *= v;
   out[2] *= v;
-  // 岩（急な所）。境の傾きをノイズで揺らす（C3）
-  const at = ROCK_AT[bi] + n2 * 0.05;
-  const rockK = 1 - sstep(at - 0.05, at + 0.05, ny);
+  const S = cl.slope, R = cl.ridge;
+  // 1. 岩: 土の保てる傾きを、大きな尺度で急な山腹では下げる。寒い尾根は土が薄い
+  const at = ROCK_AT[bi] + n2 * 0.05 + 0.1 * sstep(0.45, 0.85, S);
+  let rockK = 1 - sstep(at - 0.05, at + 0.05, ny);
+  const alpine = sstep(-0.25, -0.55, cl.t);
+  rockK = Math.max(rockK, alpine * sstep(0.25, 0.65, R + n2 * 0.25));
   if (rockK > 0) {
-    let rc: RGB = ROCK[bi];
+    let rc: RGB;
     if (bi === Biome.Badlands) {
       const bs = bands(seed);
       const k = Math.floor((y + n1 * 6) / 2.5);
       rc = bs[((k % bs.length) + bs.length) % bs.length];
-    } else {
-      tmpA[0] = rc[0] * (0.85 + n2 * 0.25);
-      tmpA[1] = rc[1] * (0.85 + n2 * 0.25);
-      tmpA[2] = rc[2] * (0.85 + n2 * 0.25);
-      rc = tmpA;
-    }
+    } else rc = rockColor(seed, bi, x, y, z, n1, n2, tmpA);
     mixInto(out, rc, rockK);
   }
-  // 雪: 寒いほど低くまで。平らな所に積もる
-  const cold = sstep(-0.6, -0.85, cl.t + n2 * 0.06);
-  const snowK = cold * sstep(0.5, 0.7, ny);
+  // 2. がれ: 急な山腹（大きな尺度）× 沢の底 × 中くらいの傾き。岩の色を明るく砕いた色
+  const scree = sstep(0.4, 0.7, S) * sstep(-0.05, -0.45, R + n2 * 0.15) * sstep(0.68, 0.78, ny) * (1 - sstep(0.93, 0.97, ny));
+  if (scree > 0 && bi !== Biome.Badlands) {
+    const rc = rockColor(seed, bi, x, y * 0.3, z, n1, n2, tmpB);
+    tmpB[0] = (rc[0] * 1.08 + GRAVEL[0]) * 0.5;
+    tmpB[1] = (rc[1] * 1.08 + GRAVEL[1]) * 0.5;
+    tmpB[2] = (rc[2] * 1.08 + GRAVEL[2]) * 0.5;
+    mixInto(out, tmpB, scree * (0.55 + 0.45 * alpine));
+  }
+  // 3. 雪
+  // 雪の保てる傾き: 30° くらいまでは積もり、40° を越えると雪崩で落ちて岩が出る（前は 55° まで積もり、35° に抑えた山が真っ白になった）
+  const cold = sstep(-0.68, -0.95, cl.t + n2 * 0.06 + 0.25 * R);
+  const snowK = cold * sstep(0.75, 0.87, ny + n2 * 0.04);
   if (snowK > 0) mixInto(out, SNOW, snowK);
 }
 
@@ -162,10 +211,10 @@ export function colorAt(seed: number, x: number, y: number, z: number, ny: numbe
     out[o + 2] = DARK_ROCK[2];
     return;
   }
-  layered(seed, pick.a, y, ny, cl, n1, n2, acc);
+  layered(seed, pick.a, x, y, z, ny, cl, n1, n2, acc);
   if (pick.mix > 0.01) {
     const a0 = acc[0], a1 = acc[1], a2 = acc[2];
-    layered(seed, pick.b, y, ny, cl, n1, n2, acc);
+    layered(seed, pick.b, x, y, z, ny, cl, n1, n2, acc);
     acc[0] = a0 + (acc[0] - a0) * pick.mix;
     acc[1] = a1 + (acc[1] - a1) * pick.mix;
     acc[2] = a2 + (acc[2] - a2) * pick.mix;

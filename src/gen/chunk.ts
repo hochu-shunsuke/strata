@@ -68,9 +68,11 @@ function climateAt(cols: Column[], lx: number, lz: number, out: ClimateAt): Clim
   out.hum = a.hum * w00 + b.hum * w10 + c.hum * w01 + d.hum * w11;
   out.c = a.c * w00 + b.c * w10 + c.c * w01 + d.c * w11;
   out.e = a.e * w00 + b.e * w10 + c.e * w01 + d.e * w11;
+  out.slope = a.slope * w00 + b.slope * w10 + c.slope * w01 + d.slope * w11;
+  out.ridge = a.ridge * w00 + b.ridge * w10 + c.ridge * w01 + d.ridge * w11;
   return out;
 }
-const clTmp: ClimateAt = { t: 0, hum: 0, c: 0, e: 0 };
+const clTmp: ClimateAt = { t: 0, hum: 0, c: 0, e: 0, slope: 0, ridge: 0 };
 const ng: Noised3 = { v: 0, dx: 0, dy: 0, dz: 0 };
 const hsOut = { h: 0, s: 1, hx: 0, hz: 0, sx: 0, sz: 0 };
 /** 角の column から、点 (lx, lz) の高さ h・伸び s と、その傾き（双線形）。 */
@@ -115,7 +117,7 @@ export function buildFar(t: Terrain, level: number, tx: number, tz: number): Chu
       const x = x0 + (p - 1) * step, z = z0 + (q - 1) * step;
       t.column(x, z, col);
       h[q * P + p] = t.surfaceHeight(x, z, col);
-      clim[q * P + p] = { t: col.t, hum: col.hum, c: col.c, e: col.e };
+      clim[q * P + p] = { t: col.t, hum: col.hum, c: col.c, e: col.e, slope: col.slope, ridge: col.ridge };
       lk[q * P + p] = col.lake;
     }
   const M = FN + 1;
@@ -374,7 +376,7 @@ function build3d(t: Terrain, cx: number, cz: number): ChunkMesh {
     lk[k] = cols[k].lake;
     hh[k] = cols[k].h;
   }
-  const cl2: ClimateAt = { t: 0, hum: 0, c: 0, e: 0 };
+  const cl2: ClimateAt = { t: 0, hum: 0, c: 0, e: 0, slope: 0, ridge: 0 };
   const trees = placeTrees(t, cx, cz, CHUNK, (lx, lz) => climateAt(cols, lx, lz, cl2), (lx, lz) => {
     const g = hsAt(cols, lx, lz);
     return Math.sqrt(g.hx * g.hx + g.hz * g.hz);
