@@ -1,6 +1,7 @@
 import { Biome, type BiomePick, pickBiome } from './biome.ts';
 import { Perlin } from './noise.ts';
 import { mulberry32 } from './rng.ts';
+import { Strata } from './strata.ts';
 
 /**
  * 地面の層（一覧 C1〜C3）: Minecraft の material rule と同じく、条件を上から順に見て最初に合ったものを置く。
@@ -130,26 +131,37 @@ const tmpB: RGB = [0, 0, 0];
 const GRANITE = lin(0x86837c);
 const LIMESTONE = lin(0xb0aa9c);
 const SCHIST = lin(0x5b5751);
-function rockColor(seed: number, bi: Biome, x: number, y: number, z: number, n1: number, n2: number, out: RGB): RGB {
+function rockColor(seed: number, bi: Biome, x: number, y: number, z: number, n2: number, out: RGB): RGB {
+  const st = strataOf(seed);
   const b = ROCK[bi];
-  const kind = tint.noise2(x / 6000 + 3.7, z / 6000 - 8.1);
-  const ref = kind < 0 ? GRANITE : LIMESTONE;
-  const k1 = sstep(0, 0.6, Math.abs(kind));
+  // 層のある岩（石灰岩・砂岩）は明るく、塊の岩（花崗岩）は灰色
+  const sed = st.sedimentary(x, z);
+  const ref = sed > 0.5 ? LIMESTONE : GRANITE;
+  const k1 = Math.abs(sed - 0.5) * 2;
   out[0] = b[0] + (ref[0] - b[0]) * k1 * 0.6;
   out[1] = b[1] + (ref[1] - b[1]) * k1 * 0.6;
   out[2] = b[2] + (ref[2] - b[2]) * k1 * 0.6;
-  const dark = sstep(0.35, 0.6, tint.noise2(x / 4000 - 12.2, z / 4000 + 5.5));
+  const dark = sstep(0.35, 0.6, tint.noise2(x / 4000 - 12.2, z / 4000 + 5.5)) * (1 - sed);
   if (dark > 0) mixInto(out, SCHIST, dark * 0.7);
-  // 地層: 傾いた面の高さ s で層を数える。層の厚さは 2〜9m でばらばら（整数の層番号から乱数）
-  const dipX = tint.noise2(x / 9000 + 1.1, z / 9000) * 0.12, dipZ = tint.noise2(x / 9000, z / 9000 + 7.3) * 0.12;
-  const sl = y + x * dipX + z * dipZ + n1 * 2.5;
-  const L = Math.floor(sl / 5.5);
+  // 地層: 形の段と同じ面で数える（gen/strata.ts）。硬い層（崖）は明るく、柔らかい層（棚）は暗い。層ごとの色の違いも足す
+  const s = st.level(x, y, z);
+  const L = Math.floor(s / 5.5);
   const r = mulberry32((seed ^ Math.imul(L, 0x2c1b3c6d)) >>> 0)();
-  const v = 0.82 + r * 0.32 + n2 * 0.08;
+  const v = (0.86 + r * 0.22 + n2 * 0.06) * (1 + 0.14 * sed * st.hardness(s, x, z));
   out[0] *= v;
   out[1] *= v;
   out[2] *= v;
   return out;
+}
+
+const strataCache = new Map<number, Strata>();
+function strataOf(seed: number): Strata {
+  let s = strataCache.get(seed);
+  if (!s) {
+    s = new Strata(seed);
+    strataCache.set(seed, s);
+  }
+  return s;
 }
 
 /**
@@ -181,13 +193,16 @@ function layered(seed: number, bi: Biome, x: number, y: number, z: number, ny: n
       const bs = bands(seed);
       const k = Math.floor((y + n1 * 6) / 2.5);
       rc = bs[((k % bs.length) + bs.length) % bs.length];
-    } else rc = rockColor(seed, bi, x, y, z, n1, n2, tmpA);
+    } else rc = rockColor(seed, bi, x, y, z, n2, tmpA);
     mixInto(out, rc, rockK);
   }
-  // 2. がれ: 急な山腹（大きな尺度）× 沢の底 × 中くらいの傾き。岩の色を明るく砕いた色
-  const scree = sstep(0.4, 0.7, S) * sstep(-0.05, -0.45, R + n2 * 0.15) * sstep(0.68, 0.78, ny) * (1 - sstep(0.93, 0.97, ny));
+  // 2. がれ: 急な山腹（大きな尺度）× 沢の底 × 中くらいの傾き。岩の色を明るく砕いた色。
+  //    層のある岩の段では、柔らかい層の棚に上の崖から落ちた石が溜まる（草の棚が並ぶと棚田に見えた）
+  const st = strataOf(seed);
+  const shelf = st.sedimentary(x, z) * sstep(0.3, 0.6, S) * sstep(0, -0.5, st.hardness(st.level(x, y, z), x, z)) * sstep(0.6, 0.85, ny);
+  const scree = Math.max(sstep(0.4, 0.7, S) * sstep(-0.05, -0.45, R + n2 * 0.15) * sstep(0.68, 0.78, ny) * (1 - sstep(0.93, 0.97, ny)), shelf * (0.6 + 0.3 * n2));
   if (scree > 0 && bi !== Biome.Badlands) {
-    const rc = rockColor(seed, bi, x, y * 0.3, z, n1, n2, tmpB);
+    const rc = rockColor(seed, bi, x, y * 0.3, z, n2, tmpB);
     tmpB[0] = (rc[0] * 1.08 + GRAVEL[0]) * 0.5;
     tmpB[1] = (rc[1] * 1.08 + GRAVEL[1]) * 0.5;
     tmpB[2] = (rc[2] * 1.08 + GRAVEL[2]) * 0.5;
