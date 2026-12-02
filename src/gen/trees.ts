@@ -36,49 +36,88 @@ const RULES: Partial<Record<Biome, Rule>> = {
 };
 /** 暖かい海辺（海抜 1.5〜6m、気温 0.3 より上）は椰子。砂漠・メサの浜にも少し */
 const PALM_COAST = { density: 0.12, top: 6, warm: 0.3 };
+/** これより急な所（大きな尺度の傾き cl.slope）には木を置かない */
+const MAX_SLOPE = 0.65;
 
 const glade = new Perlin(0x61ade);
 const pick: BiomePick = { a: Biome.Meadow, b: Biome.Meadow, mix: 0 };
 const col = newColumn();
 
+/** 木の候補の升目（m）。木の本当の置き場所はこの升目の 1 つだけ（#65）。 */
+export const TREE_CELL = 8;
 /**
- * チャンク (cx, cz) の木。climate(lx, lz) は角の値から補間した気候、slope(lx, lz) は地面の傾き（|∇h|）。
- * 地面の高さは地表の高さ（一番上の岩）。張り出しの下には木を置かない。
+ * 木を残すか決める気候の格子（m、世界の座標に揃える）。近くのチャンクも遠景も、この格子の点の column を同じ式で補間する（#65）。
+ * 近くのチャンクの角（4m）・遠景の段 1 の点（16m）のどちらにも含まれるので、新しく column を引かない。
+ * 前は近くが 4m の角から、遠景が 16m の一番近い点から引いていて、同じ候補でも残すかどうかが段で変わった
  */
-export function placeTrees(
-  t: Terrain,
-  cx: number,
-  cz: number,
-  size: number,
-  climate: (lx: number, lz: number) => ClimateAt,
-  slope: (lx: number, lz: number) => number,
-  CELL = 8,
-): Float32Array {
+export const TREE_CLIMATE_STEP = 16;
+/**
+ * 段ごとに描く木（#65）: 段 0（近くのチャンク）の木のうち、場所だけで決まる順番（far rank）が keep より小さいものだけ。
+ * 遠くの段は置き直さず一部を描くので、近づくと間に木が増えるだけで、見えていた木は動かない。
+ * 数が減る分、大きく描く（scale ≈ √(1/keep): 葉の面積で近くと同じ混み具合に）。
+ * 1/4 では遠くの森が薄すぎた（利用者、2026-12-02）
+ */
+export const TREE_LEVELS = [
+  { keep: 1, scale: 1 },
+  { keep: 1 / 2, scale: 1.4 },
+] as const;
+/**
+ * まばらなバイオーム（密度がこれより小さい: 草原・サバンナ・湿地など）は、遠くの段でも間引かない（keep = 1）。
+ * もともと本数が少なく、間引くと遠くで木が無くなったように見える。判定はバイオームの決まりだけ（どの段でも同じ）
+ */
+const FAR_SPARSE = 0.4;
+/** 気候の格子の点 (i, j)（世界の番号: x = i × TREE_CLIMATE_STEP）の値。 */
+export type ClimateLattice = (i: number, j: number) => ClimateAt;
+
+const clTree: ClimateAt = { t: 0, hum: 0, c: 0, e: 0, slope: 0, ridge: 0 };
+
+/**
+ * (x0, z0) から size m 四方の木（段 level）。x0・z0・size は TREE_CLIMATE_STEP の倍数。
+ * 気候と傾きは、気候の格子 lattice から双線形で（どの段でも同じ点の値・同じ重み・同じ式なので、同じ候補は同じ結果になる）。
+ * 傾きは大きな尺度の傾き（cl.slope、±24m）: 格子の細かさで測ると段ごとに変わる。
+ * 地面の高さは地表の高さ（一番上の岩）。張り出しの下には木を置かない。返す x・z は (x0, z0) からの位置。
+ */
+export function placeTrees(t: Terrain, x0: number, z0: number, size: number, lattice: ClimateLattice, level = 0): Float32Array {
   const out: number[] = [];
-  // 升目が粗い（遠景）ほど 1 本の割合を上げ、同じ密度に見せる（上限 1）
-  const dens = (CELL / 8) * (CELL / 8);
-  const n = size / CELL;
-  const x0 = cx * size, z0 = cz * size;
+  const { keep, scale: levelScale } = TREE_LEVELS[level];
+  const n = size / TREE_CELL;
+  const g0x = x0 / TREE_CELL, g0z = z0 / TREE_CELL;
+  const per = TREE_CLIMATE_STEP / TREE_CELL; // 気候の格子 1 つに候補の升目 2 つ
   const seed = t.seed ^ 0x7ee5;
+  const cl = clTree;
   for (let j = 0; j < n; j++)
     for (let i = 0; i < n; i++) {
-      const gx = Math.floor(x0 / CELL) + i, gz = Math.floor(z0 / CELL) + j;
+      // 番号・乱数・位置は世界の升目の番号 (gx, gz) だけから（タイルの原点に依らない）
+      const gx = g0x + i, gz = g0z + j;
       const id = Math.imul(gx, 73856093) ^ Math.imul(gz, 19349663);
+      // 遠くの段でも残る順番（位置だけで決まる）。段 0 は keep = 1 なので全部通る
+      const rank = hash1(seed + 6, id);
       const r0 = hash1(seed, id), r1 = hash1(seed + 1, id), r2 = hash1(seed + 2, id), r3 = hash1(seed + 3, id), r4 = hash1(seed + 4, id);
-      const lx = (i + 0.1 + r1 * 0.8) * CELL, lz = (j + 0.1 + r2 * 0.8) * CELL;
-      const x = x0 + lx, z = z0 + lz;
-      const cl = climate(lx, lz);
+      const f1 = 0.1 + r1 * 0.8, f2 = 0.1 + r2 * 0.8;
+      const x = (gx + f1) * TREE_CELL, z = (gz + f2) * TREE_CELL;
+      // 気候の格子の升目と、その中の位置（升目の番号と f だけから: どの段でも同じ値）
+      const li = Math.floor(gx / per), lj = Math.floor(gz / per);
+      const u = (gx - li * per + f1) / per, v = (gz - lj * per + f2) / per;
+      const a = lattice(li, lj), b = lattice(li + 1, lj), c = lattice(li, lj + 1), d = lattice(li + 1, lj + 1);
+      const w00 = (1 - u) * (1 - v), w10 = u * (1 - v), w01 = (1 - u) * v, w11 = u * v;
+      cl.t = a.t * w00 + b.t * w10 + c.t * w01 + d.t * w11;
+      cl.hum = a.hum * w00 + b.hum * w10 + c.hum * w01 + d.hum * w11;
+      cl.c = a.c * w00 + b.c * w10 + c.c * w01 + d.c * w11;
+      cl.e = a.e * w00 + b.e * w10 + c.e * w01 + d.e * w11;
+      cl.slope = a.slope * w00 + b.slope * w10 + c.slope * w01 + d.slope * w11;
+      cl.ridge = a.ridge * w00 + b.ridge * w10 + c.ridge * w01 + d.ridge * w11;
       biomeAt(x, z, cl, pick);
       const rule = RULES[pick.a];
       if (!rule) continue;
+      if (rank >= (rule.density < FAR_SPARSE ? 1 : keep)) continue;
       // 森の中の空き地と、木の多い所（数百 m のまだら）。寒くなるほど減る（森林限界）
       const patch = 0.55 + 0.6 * glade.noise2(x / 260, z / 260);
       const cold = cl.t < -0.5 ? Math.max(0, 1 - (-0.5 - cl.t) / 0.25) : 1;
       // 暖かい海辺は、どのバイオームでも椰子の分だけ多く残す（高さはまだ分からないので、まず緩く通して後で絞る）
       const coastWarm = cl.c < -0.05 && cl.t > PALM_COAST.warm;
-      const keepP = Math.min(1, (rule.density + (coastWarm ? PALM_COAST.density : 0)) * dens) * Math.max(0, patch) * cold;
+      const keepP = Math.min(1, rule.density + (coastWarm ? PALM_COAST.density : 0)) * Math.max(0, patch) * cold;
       if (r0 > keepP) continue;
-      if (slope(lx, lz) > 0.65) continue;
+      if (cl.slope > MAX_SLOPE) continue;
       // 雪崩の通り道: 雪の降る山の、急な山腹の沢には木が育たない（森の中に縦の筋ができる）。寒い尾根は風で育たない（#57）
       if (cl.t < 0.15 && cl.slope > 0.5 && cl.ridge < -0.35 + glade.noise2(x / 40, z / 40) * 0.15) continue;
       if (cl.t < -0.3 && cl.ridge > 0.45) continue;
@@ -89,7 +128,7 @@ export function placeTrees(
       let acc = 0, kind = rule.kinds[0][0];
       const palm = y < PALM_COAST.top && cl.t > PALM_COAST.warm;
       // 海辺の分で通った候補が海辺でなかったら落とす（内陸の密度は元のまま）
-      if (!palm && coastWarm && r0 > Math.min(1, rule.density * dens) * Math.max(0, patch) * cold) continue;
+      if (!palm && coastWarm && r0 > Math.min(1, rule.density) * Math.max(0, patch) * cold) continue;
       for (const [k, w] of rule.kinds) {
         acc += w;
         if (r3 <= acc) {
@@ -98,8 +137,7 @@ export function placeTrees(
         }
       }
       if (palm) kind = K_PALM;
-      // 遠景の升目では 1 本で数本ぶんに見せるため少し大きく
-      out.push(lx, y - 0.3, lz, r4 * 6.2832, rule.scale * (0.75 + 0.55 * hash1(seed + 5, id)) * (CELL > 8 ? 1.25 : 1), kind);
+      out.push(x - x0, y - 0.3, z - z0, r4 * 6.2832, rule.scale * (0.75 + 0.55 * hash1(seed + 5, id)) * levelScale, kind);
     }
   return new Float32Array(out);
 }

@@ -16,6 +16,17 @@ import { SPECIES, type SpeciesSpec } from './species.ts';
  * 距離はそのまま、木 1 本を軽くする（generate.ts の作り L）。
  */
 const REAL_R = 220;
+/**
+ * 写真の板の 1 種類あたりの上限。近くのチャンク（640m）と遠景の段 1（2.6km）の 1 種類の木は、3 シード 243 か所で測って
+ * 最大 約 2.7 万本（密林の round）、タイガの sugi で 約 2 万本（#65）。越えたら遠い木から切れる（update でタイルを近い順に並べる）。
+ * 行列 64 バイト × 上限 × 11 種類（4 万で 28MB）を CPU と GPU の両方に持つので、むやみに上げない
+ */
+const FAR_CAP = 40000;
+/** タイルを、中心（原点 ＋ half）がカメラに近い順に。 */
+function byDistance(list: THREE.Mesh[], cam: THREE.Vector3, half: number): THREE.Mesh[] {
+  const d = (m: THREE.Mesh) => (m.position.x + half - cam.x) ** 2 + (m.position.z + half - cam.z) ** 2;
+  return list.map((m) => [d(m), m] as const).sort((a, b) => a[0] - b[0]).map((a) => a[1]);
+}
 /** 種類ごとの高さ（m、大きさ 1 のとき）。terra の樹種の大きさ。 */
 const HEIGHT = [12.5, 15, 18, 13, 18, 9, 15, 10, 2.8, 11, 7];
 const SPECIES_OF = TREE_KINDS.map((id) => SPECIES.find((s) => s.id === id)!) as SpeciesSpec[];
@@ -92,7 +103,7 @@ export class Forest {
       const kind: Kind = {
         bark: shade(mk(bark, barkMaterial(HEIGHT[k]), 4096), true),
         leaves: shade(mk(leaves, leafMaterial(leafTexture(sp.leaf, B.leafTex), HEIGHT[k]), 4096), false),
-        far: mk(farGeo, impostorMaterial(imp, s, noCoverage), 40000),
+        far: mk(farGeo, impostorMaterial(imp, s, noCoverage), FAR_CAP),
       };
       this.kinds.push(kind);
     }
@@ -129,9 +140,10 @@ export class Forest {
       this.farAt = now;
       for (const k of this.kinds) k.far.count = 0;
       let n = 0;
-      // 近くのチャンクの木も板として持つ（遠くへ離れたとき、並べ直しを待たずに板で出る）
-      for (const mesh of nearList) n += this.fill(mesh, (k) => k.far, () => true);
-      for (const mesh of far.meshes) n += this.fill(mesh, (k) => k.far, (x, z) => !far.covered(x, z));
+      // 近くのチャンクの木も板として持つ（遠くへ離れたとき、並べ直しを待たずに板で出る）。
+      // 上限（FAR_CAP）を越えたら遠い木から切れるよう、タイルはカメラに近い順に並べる（#65）
+      for (const mesh of byDistance(nearList, cam, 32)) n += this.fill(mesh, (k) => k.far, () => true);
+      for (const mesh of byDistance([...far.meshes], cam, 128)) n += this.fill(mesh, (k) => k.far, (x, z) => !far.covered(x, z));
       for (const k of this.kinds) this.upload(k.far);
       this.count.far = n;
       did = true;
