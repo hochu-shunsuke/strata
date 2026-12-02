@@ -1,5 +1,5 @@
 import { type Noised3, Perlin, erodedFbm, fbm2, fbm3, fbm3d } from './noise.ts';
-import { type ErosionParams, erosion } from './erosion.ts';
+import { EROSION_DEFAULTS, type ErosionParams, erosion } from './erosion.ts';
 import { LAKE_CELL, Lakes } from './lake.ts';
 import { hash1, subSeed } from './rng.ts';
 import { type Climate, spline } from './spline.ts';
@@ -21,12 +21,53 @@ import { type Climate, spline } from './spline.ts';
 export const SEA_LEVEL = 0;
 /** 川の底（海面より下。谷の帯の底に海の水が入る＝Minecraft と同じ海面の川）。 */
 const RIVER = -5;
-/** 侵食の模様の設定（深さは DETAIL のスプラインから）。一番大きい沢の間隔 1km、5 段。沢の深さは間隔の 14% まで（大きいと針の森になった） */
-const EROSION_OF = (amp: number): ErosionParams => ({ cell: 1000, octaves: 5, amp, detail: 3, fullSlope: 0.18, gain: 0.36, depthPerCell: 0.12 });
+/**
+ * 侵食の模様の設定（gen/erosion.ts。Advanced Terrain Erosion Filter）。一番大きい沢の間隔 500m、段ごとに間隔は半分・深さは 0.35 倍。
+ * 沢の横の傾きは段ごとに「深さ × 2π / 間隔 × 0.5」で、5 段で 1 段目の 2.8 倍まで重なる。本物の沢の側面も崩れない角度で止まるので、
+ * 重なった横の傾きが EROSION_SLOPE を越えないよう、1 段目の深さに上限を置く（前は 100m で 1.75 まで重なり、針と刃が並んだ。#57）
+ */
+const EROSION_SLOPE = 0.55;
+const EROSION_SCALE = 500;
+const EROSION_GAIN = 0.35;
+const EROSION_DEPTH_MAX = (() => {
+  let sum = 0;
+  for (let o = 0, r = 1; o < EROSION_DEFAULTS.octaves; o++, r *= EROSION_GAIN * EROSION_DEFAULTS.lacunarity) sum += r;
+  return (EROSION_SLOPE * EROSION_SCALE) / (2 * Math.PI * EROSION_DEFAULTS.gullyWeight * sum);
+})();
+const EROSION_OF = (amp: number): ErosionParams => ({ ...EROSION_DEFAULTS, scale: EROSION_SCALE, strength: Math.min(amp * 0.5, EROSION_DEPTH_MAX) / EROSION_SCALE, gain: EROSION_GAIN });
 
-/** 峰の荒さの振れ幅（m）。 */
-// 峰の荒さ（jaggedness）は細かいオクターブが峰に針を立てたので止め、峰の形は侵食の模様に任せる（#57）
-const JAG_AMP = 0;
+/**
+ * 斜面の傾きの上限（tan、#57）。threshold hillslope（Montgomery & Brandon 2002 ほか）: 隆起の速い山では、斜面は崩れずに保てる角度
+ * （岩で 30〜40°）で止まり、どの点も「周りの低い点 ＋ その角度 × 距離」より高くなれない。
+ * スプラインは高さを pv の単位で決めるが、pv が 1m あたりに進む量は場所で 8 倍違い（|∇pv| p10 0.0006・p99 0.0048）、
+ * 同じ形が緩い坂にも壁にもなっていた（元の形の 45° 超の 93% が pv 由来）。点ごとの見積もり（谷までの距離 = 値 / 傾き）は
+ * ノイズの細かい段で傾きが揺れて効かなかったので、世界共通の 32m 格子で実際に周りの点との差を見る（Terrain.lowered）。
+ */
+const HILLSLOPE = 0.7;
+/** 谷底の帯の半分の幅（m）: 谷の線からここまでは谷底（川）の高さ。 */
+const VALLEY_HALF = 10;
+/** 谷底の帯で戻す深さの上限（m）。 */
+const VALLEY_FILL = 24;
+/** 傾きの上限を見る格子の間隔（m）。 */
+const LAT = 32;
+/** 格子をまとめた塊（8×8 = 256m）。塊ごとの一番低い点で、遠くの塊を調べずに飛ばす。 */
+const BLK = 8;
+/** 元の形の一番低い値（フィヨルドの底、m）。これより低い点は無いので、ここから届かない距離より先は見ない。 */
+const BASE_MIN = -150;
+/** 見る半径の限り（格子の数、2,560m）: 元の形が 1,712m までなら厳密（HILLSLOPE × 半径 ＋ BASE_MIN）。 */
+const LAT_MAX = 80;
+/** 自分の塊から見た塊のずれと、そこまでの最短の距離（m、近い順）。 */
+const BLK_OFFS: { bi: number; bj: number; d: number }[] = [];
+{
+  const n = Math.ceil(LAT_MAX / BLK) + 1;
+  for (let bj = -n; bj <= n; bj++)
+    for (let bi = -n; bi <= n; bi++) {
+      const gx = Math.max(0, Math.abs(bi) * BLK - (BLK - 1)), gz = Math.max(0, Math.abs(bj) * BLK - (BLK - 1));
+      const d = Math.sqrt(gx * gx + gz * gz) * LAT;
+      if (d <= LAT_MAX * LAT) BLK_OFFS.push({ bi, bj, d });
+    }
+  BLK_OFFS.sort((p, q) => p.d - q.d);
+}
 /** 世界の天井と底（slide）。飛べる高さの上限にもなる。 */
 export const WORLD_TOP = 2000;
 export const WORLD_BOTTOM = -96;
@@ -106,34 +147,31 @@ const DETAIL = spline('c', [
     ]),
     0,
   ],
-  [1.05, spline('e', [[-1, 320, 0], [-0.45, 150, 0], [0, 40, 0], [0.25, 5, 0]]), 0],
+  [1.05, spline('e', [[-1, 200, 0], [-0.45, 130, 0], [0, 40, 0], [0.25, 5, 0]]), 0],
 ]);
 
-/** 縦の伸び（m）。3D ノイズが地面をどれだけ動かすか。谷は小さく（川筋をきれいに）、山の峰は大きく。 */
+/**
+ * 縦の伸び（m）。3D ノイズが地面をどれだけ動かすか（地面の上で ±1.1 × 伸び）。
+ * 山・海岸の丘は 8m まで: 前は 14〜30m で、60m 大の丸いこぶが雪の斜面じゅうに出た（「3D のきもい荒さ」#57）。
+ * 本物の山の細かい形は層になった岩の段や岩場で、丸い塊ではない（岩の形は質感の段で作る）。台地の縁だけは張り出しを残す
+ */
 const STRETCH = spline('c', [
   // 海と浅瀬は小さく（3D ノイズのこぶが浅い海底から顔を出して、砂の小島が点々と出た）
   [-0.3, 3, 0],
   [-0.15, 3, 0],
-  [-0.1, spline('e', [[-1, spline('pv', [[-1, 2, 0], [-0.85, 4, 0], [0, 12, 0], [1, 30, 0]]), 0], [0, 10, 0], [1, 4, 0]]), 0],
+  [-0.1, spline('e', [[-1, spline('pv', [[-1, 2, 0], [-0.85, 4, 0], [0, 6, 0], [1, 8, 0]]), 0], [0, 6, 0], [1, 4, 0]]), 0],
   [
     0.2,
     spline('e', [
-      // 山の 3D の伸びは小さく（大きいと 3D ノイズの丸いこぶが山じゅうに出た: #57）
-      [-1, spline('pv', [[-1, 2, 0], [-0.85, 6, 0], [0, 14, 0], [1, 22, 0]]), 0],
-      [-0.4, spline('pv', [[-1, 2, 0], [-0.85, 6, 0], [1, 16, 0]]), 0],
-      [0, spline('pv', [[-1, 2, 0], [-0.85, 18, 0]]), 0],
+      [-1, spline('pv', [[-1, 2, 0], [-0.85, 4, 0], [0, 6, 0], [1, 8, 0]]), 0],
+      [-0.4, spline('pv', [[-1, 2, 0], [-0.85, 4, 0], [1, 6, 0]]), 0],
+      [0, spline('pv', [[-1, 2, 0], [-0.85, 8, 0]]), 0],
       [0.25, 10, 0],
       [0.4, 10, 0],
       [1, 5, 0],
     ]),
     0,
   ],
-]);
-
-/** 峰の荒さ（0..1）。削られていない山の、峰の側だけ。 */
-const JAG = spline('c', [
-  [-0.1, 0, 0],
-  [0.05, spline('e', [[-1, spline('pv', [[0, 0, 0], [0.4, 0.6, 0], [1, 1, 0]]), 0], [-0.45, spline('pv', [[0, 0, 0], [1, 0.45, 0]]), 0], [0, 0, 0]]), 0],
 ]);
 
 export interface Column {
@@ -161,7 +199,6 @@ export class Terrain {
   private readonly nW: Perlin;
   private readonly nT: Perlin;
   private readonly nWarp: Perlin;
-  private readonly nJag: Perlin;
   private readonly n3: Perlin;
   private readonly nErode: Perlin;
   private readonly nH: Perlin;
@@ -189,7 +226,6 @@ export class Terrain {
     this.nW = new Perlin(subSeed(seed, 3));
     this.nT = new Perlin(subSeed(seed, 4));
     this.nWarp = new Perlin(subSeed(seed, 5));
-    this.nJag = new Perlin(subSeed(seed, 6));
     this.n3 = new Perlin(subSeed(seed, 7));
     this.nErode = new Perlin(subSeed(seed, 8));
     this.nH = new Perlin(subSeed(seed, 9));
@@ -206,10 +242,18 @@ export class Terrain {
     // 大きさ: 大陸 13km・侵食（地方）6km・谷の間隔 3.2km。小さいと、どこも同じように凸凹した（2026-12-01）
     cl.c = fbm2(this.nC, wx / 13000, wz / 13000, 5) * 1.6 + 0.08;
     cl.e = fbm2(this.nE, wx / 9000, wz / 9000, 3) * 2.4;
+    // 谷の間隔: 起伏の大きい内陸ほど広く（3.2km → 8km）。本物の大山脈は谷の間隔も広く、起伏 ≒ 間隔 × 斜面の傾き。
+    // どこでも 3.2km だと、内陸の高い山（起伏 900〜1,300m）は谷に対して高すぎ、傾きの上限が山脈の 35% で形を削って
+    // 平らな三角の面ばかりになった（#57）。2 つの大きさのノイズを混ぜ、混ぜた所で振れ幅が減らないよう割り戻す
+    const tw = ss01(0.15, 0.7, cl.c);
+    const wS = fbm2(this.nW, wx / 3200, wz / 3200, 3), wB = fbm2(this.nW, wx / 8000 + 17.3, wz / 8000 - 41.9, 3);
     // 谷の線を中くらいの揺らぎで曲げる（まっすぐ長い峡谷の壁にしない）
-    cl.w = fbm2(this.nW, wx / 3200, wz / 3200, 3) * 1.5 + fbm2(this.nW, x / 420 + 50.3, z / 420 - 7.1, 3) * 0.05;
+    cl.w = ((wS * (1 - tw) + wB * tw) / Math.sqrt((1 - tw) * (1 - tw) + tw * tw)) * 1.5 + fbm2(this.nW, x / 420 + 50.3, z / 420 - 7.1, 3) * 0.02;
     // 峰と谷 = ねじれの折り返し（三角波）。w = 0 の線が谷、|w| = 2/3 が峰。
-    cl.pv = 1 - Math.abs(3 * Math.abs(cl.w) - 2);
+    // 角の丸い絶対値で折る。そのまま |x| で折ると峰の線が V 字の角になり、strata の高さ（1,000m 以上）では
+    // ナイフのように薄い刃 → 厚みのない壁になった（#57）。Minecraft は高さが小さいので角が目立たない
+    const sabs = (v: number, e: number) => Math.sqrt(v * v + e * e) - e;
+    cl.pv = 1 - sabs(3 * sabs(cl.w, 0.02) - 2, 0.12);
     return cl;
   }
 
@@ -245,6 +289,35 @@ export class Terrain {
    * - 多島海: 浅い海のまれな地方（9km のまだら）に小島を散らす
    * - 氷山: 寒い外洋に、平らな頂の塊（180m の升目に 1 つまで）。色は color.ts が氷にする
    */
+  /** フィヨルドの地方の重み（region）と、谷の帯の重み（fj）。 */
+  private fjordWeights(tb: number, cl: Climate): { region: number; fj: number } {
+    const region = ss01(-0.15, -0.45, tb) * ss01(-0.1, -0.4, cl.e) * ss01(0.35, 0.1, cl.c) * ss01(-0.12, -0.05, cl.c);
+    return { region, fj: region * ss01(-0.8, -0.95, cl.pv) };
+  }
+
+  /**
+   * フィヨルド（氷河が谷を U 字に削り、後で海が入る、#41）。元の形（格子）の側で足し、傾きの上限を通す。
+   * 前は上限の後で足していて、谷の外を 180m 持ち上げる段が pv の狭い幅にでき、歯の並んだ壁になった（#57）。
+   * 谷の外の山を持ち上げて壁を高くする。谷は海に近いほど深く（内陸 -30m → 海の近く -140m）、入口に浅い段（敷居）。
+   * 海に近いほど深いので、海岸を横切る谷は海とつながったフィヨルドに、内陸で閉じた谷は細長い湖になる（氷河の谷の湖。実在する）
+   */
+  private fjord(h: number, tb: number, cl: Climate): number {
+    const { region, fj } = this.fjordWeights(tb, cl);
+    if (region <= 0.01) return h;
+    h += 180 * region * (1 - ss01(-0.55, -0.9, cl.pv));
+    if (fj > 0.01) {
+      const deep = -30 - 110 * ss01(0.25, -0.02, cl.c);
+      const sill = 1 - 0.75 * ss01(-0.02, -0.07, cl.c) * ss01(-0.12, -0.08, cl.c); // 入口の敷居（浅く）
+      h += (deep * sill - h) * fj;
+    }
+    return h;
+  }
+
+  /** 気温の土台（高さで下げる前）。 */
+  private tempBase(x: number, z: number): number {
+    return fbm2(this.nT, x / 15000, z / 15000, 3) * 1.9 + 0.12;
+  }
+
   /** 開発用: その点の形の飾りの重み（探す・測る用）。 */
   landformWeights(x: number, z: number): { dune: number; fjord: number; arch: number; ice: number } {
     const cl = { ...this.climate(x, z) };
@@ -292,18 +365,8 @@ export class Terrain {
     // 谷の外の山を持ち上げて壁を高くする。谷は海に近いほど深く（内陸 -30m → 海の近く -140m）、入口に浅い段（敷居）。
     // 谷の帯を削る。海に近いほど深いので、海岸を横切る谷は海とつながったフィヨルドに、内陸で閉じた谷は細長い湖になる
     // （氷河の谷の湖。実在する）。海岸の向きに沿った入り江の線を引く案は、向きが場所ごとに回って同心円の模様になったのでやめた
-    const fjRegion = ss(-0.15, -0.45, tb) * ss(-0.1, -0.4, cl.e) * ss(0.35, 0.1, cl.c) * ss(-0.12, -0.05, cl.c);
-    const inlet = 0;
-    const fj = fjRegion * Math.max(inlet, ss(-0.8, -0.95, cl.pv));
-    if (weights) weights.fjord = fj;
-    if (fjRegion > 0.01) {
-      h += 180 * fjRegion * (1 - Math.max(inlet, ss(-0.55, -0.9, cl.pv)));
-      if (fj > 0.01) {
-        const deep = -30 - 110 * ss(0.25, -0.02, cl.c);
-        const sill = 1 - 0.75 * ss(-0.02, -0.07, cl.c) * ss(-0.12, -0.08, cl.c); // 入口の敷居（浅く）
-        h += (deep * sill - h) * fj;
-      }
-    }
+    // 形そのものは元の形の側（fjord()）で作り、傾きの上限を通す。ここでは重みだけ
+    if (weights) weights.fjord = this.fjordWeights(tb, cl).fj;
     // ---- 多島海（削られた丘の地形が、海面の上昇で沈む）----
     // 島をノイズで散らすのをやめ、尾根が一方向にそろった丘の地形を作って沈める。島は沈んだ丘の頂で、尾根に沿って細長く並ぶ。
     const shallow = ss(-0.6, -0.4, cl.c) * ss(0.05, -0.15, cl.c);
@@ -366,40 +429,133 @@ export class Terrain {
   }
 
   /** 元の形（だいたいの高さ ＋ 峰の荒さ）だけ。侵食の模様の傾きを測るのに使う。climate() の使い回しの値を書き換える */
-  private shapeH(x: number, z: number): number {
-    const cl = this.climate(x, z);
-    let h = OFFSET.at(cl);
-    const jag = JAG.at(cl);
-    if (jag > 0) {
-      const n = fbm2(this.nJag, x / 140, z / 140, 4);
-      h += jag * JAG_AMP * (n < 0 ? n * 0.5 : n) * 2;
+  private readonly latBase = new Map<number, number>();
+  private readonly latLow = new Map<number, number>();
+  private readonly latBlk = new Map<number, number>();
+
+  /** 格子点 (i, j) の元の形（OFFSET）。climate() の入れ物を書き換えるので、呼ぶ側は値を写してから使う。 */
+  private baseAt(i: number, j: number): number {
+    const key = i * 4194304 + j;
+    let v = this.latBase.get(key);
+    if (v === undefined) {
+      if (this.latBase.size > 600000) this.latBase.clear();
+      const cl = this.climate(i * LAT, j * LAT);
+      v = this.fjord(OFFSET.at(cl), this.tempBase(i * LAT, j * LAT), cl);
+      this.latBase.set(key, v);
     }
-    return h;
+    return v;
+  }
+
+  /** 塊 (bi, bj)（格子 8×8）の元の形の一番低い値。 */
+  private blockMin(bi: number, bj: number): number {
+    const key = bi * 4194304 + bj;
+    let v = this.latBlk.get(key);
+    if (v === undefined) {
+      if (this.latBlk.size > 100000) this.latBlk.clear();
+      v = Infinity;
+      for (let j = 0; j < BLK; j++) for (let i = 0; i < BLK; i++) v = Math.min(v, this.baseAt(bi * BLK + i, bj * BLK + j));
+      this.latBlk.set(key, v);
+    }
+    return v;
+  }
+
+  /**
+   * 格子点 (i, j) を、傾きの上限まで下げる量（m、0 以下）: min(どの点 q の元の形 ＋ HILLSLOPE × 距離) − 自分の元の形。
+   * 半径で打ち切ると、遠くの低い点が半径を出入りする所で下げる量が飛び、新しい崖になった（32m で 130m）。
+   * そこで近い塊から順に、塊の一番低い点でも今の最小を下回れない塊は飛ばし、外洋の底からも届かない距離で止める（厳密）。
+   * 値は格子だけで決まるので、どのチャンクから求めても同じ
+   */
+  private lowerAt(i: number, j: number): number {
+    const key = i * 4194304 + j;
+    let v = this.latLow.get(key);
+    if (v === undefined) {
+      if (this.latLow.size > 600000) this.latLow.clear();
+      const h0 = this.baseAt(i, j);
+      // 氷河が削った岩の壁（フィヨルドの地方）は急に立てる（50°）
+      const S = HILLSLOPE + 0.5 * this.fjordWeights(this.tempBase(i * LAT, j * LAT), this.climate(i * LAT, j * LAT)).region;
+      let best = h0;
+      const bi0 = Math.floor(i / BLK), bj0 = Math.floor(j / BLK);
+      for (let k = 0; k < BLK_OFFS.length; k++) {
+        const o = BLK_OFFS[k];
+        const rise = S * o.d;
+        if (BASE_MIN + rise >= best) break;
+        const bi = bi0 + o.bi, bj = bj0 + o.bj;
+        if (this.blockMin(bi, bj) + rise >= best) continue;
+        for (let jj = 0; jj < BLK; jj++)
+          for (let ii = 0; ii < BLK; ii++) {
+            const qi = bi * BLK + ii, qj = bj * BLK + jj;
+            const c = this.baseAt(qi, qj) + S * LAT * Math.sqrt((qi - i) * (qi - i) + (qj - j) * (qj - j));
+            if (c < best) best = c;
+          }
+      }
+      v = best - h0;
+      this.latLow.set(key, v);
+    }
+    return v;
+  }
+
+  /**
+   * 元の形: 格子の「傾きの上限まで下げた高さ」を 3 次の B スプラインでつないだもの。
+   * 格子より細かい形（スプラインが狭い値の幅で作る段: 海岸の帯・谷の縁）は残さない。前は点ごとの元の形に下げる量だけを足していて、
+   * 32m より細い急な帯が傾きの上限をすり抜け、メッシュの 4m の格子で階段のぎざぎざになった（#57）。
+   * 細かい形は、傾きに上限のある作り（谷底の帯 valleyFloor・侵食の模様）だけが足す
+   */
+  private shape(x: number, z: number): number {
+    const fx = x / LAT, fz = z / LAT;
+    const i0 = Math.floor(fx), j0 = Math.floor(fz);
+    const u = fx - i0, v = fz - j0;
+    const wu = [...bspline(u)], wv = bspline(v);
+    let s = 0;
+    for (let b = 0; b < 4; b++) {
+      let row = 0;
+      for (let a = 0; a < 4; a++) {
+        const i = i0 - 1 + a, j = j0 - 1 + b;
+        row += wu[a] * (this.baseAt(i, j) + this.lowerAt(i, j));
+      }
+      s += wv[b] * row;
+    }
+    return s;
   }
 
   /** 湖を掘る前の column。 */
   private baseColumn(x: number, z: number, out: Column): Column {
+    let h = this.shape(x, z);
+    // 谷底の帯: 格子でならした形では、細い川筋・谷底が埋まる。谷の線（w = 0 と |w| = 4/3）までの距離 d（m）を w / |∇w| で見積もり
+    // （線の近くでだけ正確。遠くで使うと見積もりが揺れて崖になった）、線の上ではスプラインの谷底の高さ hV まで下げ、
+    // 埋まった深さの 2 倍の幅でなだらかに元へ戻す（坂は 1.5 × 深さ / 幅 ≦ 0.75）。直すのは格子より細い分（24m まで）だけ:
+    // 広く深い谷は格子の形が持っている。深い所まで削ると幅が 100m を越え、距離の見積もりの揺れが坂に出た
+    const wx = this.climate(x + 8, z).w, wz = this.climate(x, z + 8).w;
     const cl = this.climate(x, z);
-    const jag = JAG.at(cl);
-    let h = OFFSET.at(cl);
-    if (jag > 0) {
-      // jaggedness × half_negative(荒さのノイズ): 正の側だけ伸ばし、負の側は半分に（ギザギザの峰が上に伸びる）
-      const n = fbm2(this.nJag, x / 140, z / 140, 4);
-      h += jag * JAG_AMP * (n < 0 ? n * 0.5 : n) * 2;
+    {
+      const gw = Math.sqrt((wx - cl.w) * (wx - cl.w) + (wz - cl.w) * (wz - cl.w)) / 8;
+      const aw = Math.abs(cl.w);
+      const d = Math.min(aw, Math.abs(aw - 4 / 3)) / Math.max(gw, 1e-7);
+      const pv = cl.pv;
+      cl.pv = -1;
+      const hV = OFFSET.at(cl);
+      cl.pv = pv;
+      const depth = Math.min(VALLEY_FILL, h - hV);
+      if (depth > 0) {
+        const W = Math.max(30, depth * 2);
+        const t = Math.min(1, Math.max(0, (d - VALLEY_HALF) / W));
+        h -= depth * (1 - t * t * (3 - 2 * t));
+      }
     }
-    // 侵食の模様（尾根と沢）
     // 侵食の模様（尾根と沢、#57）: 地面の傾きの向きに沿った縞を段ごとに枝分かれさせる（gen/erosion.ts）。
-    // 傾きは元の形（だいたいの高さ）を 16m ずらして測る。前は傾きを見ないノイズ（erodedFbm）で、こぶっぽかった
+    // 傾きは元の形を ±24m の 4 点で測る。傾きの上限で尾根が尖った線になったので、近い点（前は 16m 先との差）で測ると
+    // 尾根をまたぐ数 m で向きが反転し、溝の模様が飛んで深さ 45m の穴や針が点々とできた（元の filter はなめらかな地形が前提）
     const det = DETAIL.at(cl);
     if (det > 0.5) {
+      // shape() は climate() の入れ物を書き換えるので、値を写して戻す
       const c0 = cl.c, e0 = cl.e, w0 = cl.w, pv0 = cl.pv;
-      const hx = this.shapeH(x + 16, z), hz = this.shapeH(x, z + 16);
+      const gx = (this.shape(x + 24, z) - this.shape(x - 24, z)) / 48;
+      const gz = (this.shape(x, z + 24) - this.shape(x, z - 24)) / 48;
       cl.c = c0;
       cl.e = e0;
       cl.w = w0;
       cl.pv = pv0;
-      const gx = (hx - h) / 16, gz = (hz - h) / 16;
-      h += erosion(this.seed ^ 0xe205, x, z, gx, gz, EROSION_OF(det));
+      // 溝と尾根の目標は「峰と谷」（谷 −1 → 溝、峰 +1 → 尾根）
+      h += erosion(this.seed ^ 0xe205, x, z, gx, gz, pv0, EROSION_OF(det));
     }
     // 気候に合わせた形の飾り（砂丘・フィヨルド・多島海・氷山、#41）。気温は高さで下げる前のもの
     const tb = fbm2(this.nT, x / 15000, z / 15000, 3) * 1.9 + 0.12;
@@ -496,6 +652,17 @@ export function squeeze(d: number): number {
 }
 
 export const newColumn = (): Column => ({ h: 0, s: 1, t: 0, hum: 0, sharp: false, lake: NaN, c: 0, e: 0, pv: 0 });
+
+/** 一様な 3 次 B スプラインの重み（4 点、足して 1、どれも 0 以上）。 */
+const bsw = [0, 0, 0, 0];
+function bspline(t: number): number[] {
+  const t2 = t * t, t3 = t2 * t, m = 1 - t;
+  bsw[0] = (m * m * m) / 6;
+  bsw[1] = (3 * t3 - 6 * t2 + 4) / 6;
+  bsw[2] = (-3 * t3 + 3 * t2 + 3 * t + 1) / 6;
+  bsw[3] = t3 / 6;
+  return bsw;
+}
 
 const ss01 = (a: number, b: number, v: number) => {
   const t = Math.min(1, Math.max(0, (v - a) / (b - a)));
