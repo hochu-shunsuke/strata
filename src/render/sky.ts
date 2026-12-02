@@ -401,6 +401,30 @@ export const skyLight = {
   trans: new THREE.Color(1, 1, 1),
 };
 
+/**
+ * 影の地図の縁の 15% で影を薄めて消す（three の影は地図の外で急に切れ、木の影の並びがカメラの周りの四角で途切れて見えた）。
+ * three の影の関数の戻り値だけを書き換える（全部の材質に効く）。
+ */
+let edgeFaded = false;
+function fadeShadowEdge(): void {
+  if (edgeFaded) return;
+  edgeFaded = true;
+  const src = THREE.ShaderChunk.shadowmap_pars_fragment;
+  const from = 'return mix( 1.0, shadow, shadowIntensity );';
+  // 点光源の影（getPointShadow、座標の意味が違う）は触らない
+  const cut = src.indexOf('float getPointShadow');
+  const head = cut < 0 ? src : src.slice(0, cut), tail = cut < 0 ? '' : src.slice(cut);
+  if (!head.includes(from)) return;
+  // 強さが 0（高く飛んでいる間）なら影の地図を引かずに抜ける（引くと葉の重なりの多い木で重かった）
+  const head2 = head.split('float shadow = 1.0;').join('float shadow = 1.0;\n\t\t\tif ( shadowIntensity <= 0.0 ) return 1.0;');
+  THREE.ShaderChunk.shadowmap_pars_fragment = head2.split(from).join(
+    'vec2 shadowEdge = min( shadowCoord.xy, 1.0 - shadowCoord.xy );\n\t\t\treturn mix( 1.0, shadow, shadowIntensity * smoothstep( 0.0, 0.15, min( shadowEdge.x, shadowEdge.y ) ) );',
+  ) + tail;
+}
+
+/** 影の地図が光の向きに見る奥行き（m、中心から前後）。高い山の影も入る */
+const SHADOW_REACH = 2500;
+
 export class Sky {
   readonly sunDirection = new THREE.Vector3();
   private mesh: THREE.Mesh;
@@ -536,12 +560,77 @@ export class Sky {
     return { elevation, fog: atmo.fog };
   }
 
+  /**
+   * 近くの影（#63）: 太陽の影をカメラの周り radius m に、size² の影の地図で。遠くの山の影は焼き込みの光の地図（#40）が受け持つ。
+   * 地図の 1 画素は 2×radius / size m（PC 280m / 2048 で 0.27m: 木の葉の房と岩の凹凸が影を落とす細かさ）。
+   */
+  private shadowTexel = 0;
+  enableShadow(radius: number, size: number): void {
+    fadeShadowEdge();
+    const l = this.sunLight;
+    l.castShadow = true;
+    l.shadow.mapSize.set(size, size);
+    const c = l.shadow.camera;
+    c.left = -radius;
+    c.right = radius;
+    c.top = radius;
+    c.bottom = -radius;
+    c.near = 1;
+    c.far = SHADOW_REACH * 2;
+    c.updateProjectionMatrix();
+    // 日が斜めに当たる面に縞（影のにきび）が出ないように、法線の向きへ 3 画素ずらして引く（1.5 画素では夕方の斜面に斜めの縞が出た）
+    this.shadowTexel = (2 * radius) / size;
+    l.shadow.normalBias = this.shadowTexel * 3;
+    l.shadow.bias = -0.0002;
+  }
+
+  /** 近くの影の強さ（0..1）。0 のときは影の地図を描かなくてよい（main.ts が shadowMap.autoUpdate を切る） */
+  setShadowStrength(k: number): void {
+    this.sunLight.shadow.intensity = k;
+  }
+
   /** 空ドームと日光をカメラに追従させ、雲を流す。 */
   update(camera: THREE.Camera, elapsed = 0): void {
     this.material.uniforms.uCloudTime.value = elapsed * this.drift;
     this.mesh.position.copy(camera.position);
-    this.sunLight.target.position.copy(camera.position);
-    this.sunLight.position.copy(camera.position).addScaledVector(this.sunDirection, 500);
+    if (this.shadowTexel > 0) {
+      // 影の地図は毎コマ描き直さない（#63 重さ: 本物の木を全部描くので、歩くだけで 1 コマ 3.7ms 重かった）。
+      // 木も太陽も動かない（時刻は勝手に進まない: main.ts）ので、カメラが 40m 動いたか、太陽が動いた（時刻を変えた）ときだけ
+      // 中心を動かして描き直す。地図は半径 150m なので、40m 動いても前の 110m は地図の中にある。
+      // 前は 1 秒ごとにも描き直していて、進む太陽の分だけ影が毎秒跳んだ（利用者「パシ、パシと変わる」）
+      const moved = camera.position.distanceToSquared(this.shadowFrom) > 40 * 40;
+      if (!moved && this.sunDirection.dot(this.shadowSun) > 0.9999999) return;
+      this.shadowFrom.copy(camera.position);
+      this.shadowSun.copy(this.sunDirection);
+      this.shadowDirty = true;
+    }
+    const c = this.lightCenter.copy(camera.position);
+    if (this.shadowTexel > 0) {
+      // 影の地図の中心を、光から見た面の上で 1 画素の格子に揃える。揃えないと、動くたびに影の縁が画素の中で揺れてちらつく。
+      // 向きは three の影のカメラ（lookAt、上は +y）と同じ: 右 = 上 × 光の向き
+      const d = this.sunDirection;
+      const right = this.lightRight.set(d.z, 0, -d.x);
+      if (right.lengthSq() < 1e-6) right.set(1, 0, 0);
+      right.normalize();
+      const up = this.lightUp.crossVectors(d, right);
+      const t = this.shadowTexel;
+      const a = Math.round(c.dot(right) / t) * t, b = Math.round(c.dot(up) / t) * t, w = c.dot(d);
+      c.copy(right).multiplyScalar(a).addScaledVector(up, b).addScaledVector(d, w);
+    }
+    this.sunLight.target.position.copy(c);
+    this.sunLight.position.copy(c).addScaledVector(this.sunDirection, this.shadowTexel > 0 ? SHADOW_REACH : 500);
   }
+  private readonly lightCenter = new THREE.Vector3();
+  private readonly shadowFrom = new THREE.Vector3(1e9, 0, 0);
+  private readonly shadowSun = new THREE.Vector3();
+  private shadowDirty = false;
+  /** 影の地図を描き直す時か（一度読むと戻る）。main.ts が renderer.shadowMap.needsUpdate に渡す */
+  takeShadowDirty(): boolean {
+    const d = this.shadowDirty;
+    this.shadowDirty = false;
+    return d;
+  }
+  private readonly lightRight = new THREE.Vector3();
+  private readonly lightUp = new THREE.Vector3();
 
 }

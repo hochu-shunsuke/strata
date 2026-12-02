@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { CHUNK, type Mode, farTileSize } from '../gen/chunk.ts';
 import type { Job } from '../gen/worker.ts';
-import { injectIslandLight } from '../render/trees/islandLight.ts';
+import { groundMaterial } from '../render/groundMaterial.ts';
 
 /**
  * チャンク・遠景のタイルを近い所から作って並べ、遠くなったら捨てる。生成時間を測る。
@@ -18,7 +18,9 @@ export interface Reply {
   grass?: { cover: Float32Array; albedo: Float32Array; heights: Float32Array };
   positions: Float32Array;
   normals: Float32Array;
-  colors: Float32Array;
+  /** 地面の層を詰めたもの（gen/worker.ts の packSurface）: 8bit 12 個と小数 2 個ずつ */
+  surf8: Uint8Array;
+  surfF: Float32Array;
   indices: Uint32Array;
   waterPositions: Float32Array;
   waterIndices: Uint32Array;
@@ -198,10 +200,21 @@ export class ChunkField {
         const g = new THREE.BufferGeometry();
         g.setAttribute('position', new THREE.BufferAttribute(r.positions, 3));
         g.setAttribute('normal', new THREE.BufferAttribute(r.normals, 3));
-        g.setAttribute('color', new THREE.BufferAttribute(r.colors, 3));
+        // 地面の層（gen/color.ts の surfaceAt を gen/worker.ts の packSurface で詰めたもの）: 色・量・地層を分けて渡す
+        const sb = new THREE.InterleavedBuffer(r.surf8, 12);
+        g.setAttribute('color', new THREE.InterleavedBufferAttribute(sb, 3, 0, true));
+        g.setAttribute('rock', new THREE.InterleavedBufferAttribute(sb, 3, 3, true));
+        g.setAttribute('layers', new THREE.InterleavedBufferAttribute(sb, 4, 6, true));
+        g.setAttribute('sed', new THREE.InterleavedBufferAttribute(sb, 1, 10, true));
+        const fb = new THREE.InterleavedBuffer(r.surfF, 2);
+        g.setAttribute('strataS', new THREE.InterleavedBufferAttribute(fb, 1, 0));
+        g.setAttribute('morph', new THREE.InterleavedBufferAttribute(fb, 1, 1));
         g.setIndex(new THREE.BufferAttribute(r.indices, 1));
         g.computeBoundingSphere();
         const m = new THREE.Mesh(g, o.material);
+        // 近くのチャンクは木の影を受けるだけで、自分では落とさない（影の地図はカメラの周り 150m: Sky.enableShadow）。
+        // 地形の影は焼き込みの光の地図（24m）が受け持つ。地形も落とすと影の地図を描くのが重かった（#63）
+        m.receiveShadow = o.level === 0 && o.mode !== 'far';
         m.position.set(cx * S, 0, cz * S);
         if (r.waterIndices.length) {
           // 湖の水面は地面の子にする（一緒に置き、一緒に捨てる）
@@ -229,42 +242,42 @@ export class ChunkField {
   }
 }
 
-/** 近くの地面の材質: 光の地図（山の影・空の見え方、#40）を差し込む。 */
-export function nearMaterial(): THREE.MeshLambertMaterial {
-  const m = new THREE.MeshLambertMaterial({ vertexColors: true });
-  m.onBeforeCompile = (sh) => {
-    sh.vertexShader = sh.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying vec2 vWorldXZ;')
-      .replace('#include <worldpos_vertex>', '#include <worldpos_vertex>\nvWorldXZ = (modelMatrix * vec4(transformed, 1.0)).xz;');
-    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec2 vWorldXZ;');
-    injectIslandLight(sh, 'vWorldXZ');
-  };
-  m.customProgramCacheKey = () => 'near-ground';
-  return m;
+/** 近くの地面の材質（render/groundMaterial.ts）。 */
+export function nearMaterial(seed: number): THREE.MeshLambertMaterial {
+  return groundMaterial({ seed, cacheKey: 'near' });
 }
 
 /**
  * 遠景の材質: 一段細かい段のできているタイルの上では描かない（重なってチラつかないように）。
- * 細かい段がまだ無い所は粗い段が見えるので、地面に穴は空かない。湖の水面にも同じものを付ける。
+ * 細かい段がまだ無い所は粗い段が見えるので、地面に穴は空かない。
  */
-export function farMaterial(finer: Coverage, base: THREE.MeshLambertMaterial = new THREE.MeshLambertMaterial({ vertexColors: true })): THREE.MeshLambertMaterial {
-  const m = base;
-  m.onBeforeCompile = (sh) => {
-    sh.uniforms.uCover = { value: finer.texture };
-    sh.uniforms.uCoverSize = { value: finer.tileSize };
-    sh.vertexShader = sh.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying vec2 vWorldXZ;')
-      .replace('#include <worldpos_vertex>', '#include <worldpos_vertex>\nvWorldXZ = (modelMatrix * vec4(transformed, 1.0)).xz;');
-    sh.fragmentShader = sh.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying vec2 vWorldXZ;\nuniform sampler2D uCover;\nuniform float uCoverSize;')
-      .replace(
-        'void main() {',
-        // タイル番号を 64 で折り返して地図を引く（番号は小さい値に保つ: スマホの mediump でも崩れないように）
-        'void main() {\n  vec2 tile = floor(vWorldXZ / uCoverSize);\n  vec2 cuv = (mod(tile, 64.0) + 0.5) / 64.0;\n  if (texture2D(uCover, cuv).r > 0.5) discard;',
-      );
-    // 山の影と空の見え方（#40）
-    if (!m.transparent) injectIslandLight(sh, 'vWorldXZ');
-  };
-  m.customProgramCacheKey = () => `far-${finer.tileSize}-${m.transparent ? 'w' : 'g'}`;
+export function farMaterial(finer: Coverage, seed: number, margin: number, morph?: [number, number]): THREE.MeshLambertMaterial {
+  const m = groundMaterial({
+    seed,
+    far: true,
+    // 細かい段が遠景の段 1（256m のタイル）なら、自分は段 2（2.6km より先）
+    topOnly: finer.tileSize > CHUNK,
+    morph,
+    cacheKey: `far-${finer.tileSize}${morph ? '-m' : ''}`,
+    uniforms: { uCover: { value: finer.texture }, uCoverSize: { value: finer.tileSize }, uCoverMargin: { value: margin } },
+    // タイル番号を 64 で折り返して地図を引く（番号は小さい値に保つ: スマホの mediump でも崩れないように）
+    fragmentPars: `uniform sampler2D uCover;
+uniform float uCoverSize;
+uniform float uCoverMargin;
+bool coveredAt(vec2 xz) {
+  vec2 tile = floor(xz / uCoverSize);
+  return texture2D(uCover, (mod(tile, 64.0) + 0.5) / 64.0).r > 0.5;
+}`,
+    // 細かい段の縁から margin m 内側までは描いておく（深さをわずかに奥へずらして、細かい段が重なれば負ける）。
+    // 縁でちょうど切ると、アンチエイリアスで細かい段が画素の一部しか覆わない縁の画素を、こちらは画素の中心で丸ごと捨てるので、
+    // 残りから奥の海が透けて点線の継ぎ目に見えた
+    fragmentStart: `  if (coveredAt(vGPos.xz)) {
+    vec2 m = vec2(uCoverMargin, -uCoverMargin);
+    if (coveredAt(vGPos.xz + m.xx) && coveredAt(vGPos.xz + m.xy) && coveredAt(vGPos.xz + m.yx) && coveredAt(vGPos.xz + m.yy)) discard;
+  }`,
+  });
+  m.polygonOffset = true;
+  m.polygonOffsetFactor = 1;
+  m.polygonOffsetUnits = 4;
   return m;
 }

@@ -496,6 +496,8 @@ function makeLayer(scene: THREE.Scene, src: GrassSource, kind: GrassStyle | 'flo
   mesh.frustumCulled = false;
   mesh.receiveShadow = true;
   mesh.castShadow = false;
+  // 木と岩の影を草も受ける（#63）。受けないと、影の中で草だけが明るく浮いた
+  mesh.receiveShadow = true;
   mesh.userData.cost = kind === 'flower' ? '花' : '草';
   scene.add(mesh);
   return { mesh, uniforms, spacing };

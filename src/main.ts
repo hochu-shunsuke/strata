@@ -18,6 +18,7 @@ import { MOON_COLOR } from './render/timeOfDay.ts';
 import { REGION_N, REGION_SIZE, Water, coveredWaterMaterial } from './render/water.ts';
 import { type WeatherKind, WeatherCycle } from './render/weatherCycle.ts';
 import { FlyControls } from './view/controls.ts';
+import { installWeatherUniforms } from './render/weather.ts';
 
 /**
  * 試作: 近くは 3D の密度、遠くは地表の高さの粗い面（issue #19）。
@@ -42,6 +43,10 @@ renderer.toneMappingExposure = 1.05;
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 renderer.setSize(innerWidth, innerHeight);
 renderer.setScissorTest(true);
+/** 近くの影（#63）。?off=shadow で切る（比べる・重さを測る用） */
+const shadows = !(q.get('off') ?? '').split(',').includes('shadow');
+renderer.shadowMap.enabled = shadows;
+renderer.shadowMap.type = THREE.PCFShadowMap;
 document.body.prepend(renderer.domElement);
 if (!split) document.getElementById('divider')!.remove();
 
@@ -68,15 +73,23 @@ if (q.get('at') !== 'origin' && !q.get('cam')) {
 
 /** 霧の濃さ（FogExp2）。10km 先で空に溶け、2km で 1 割ほど霞む。高く飛ぶほど薄く（下の updateFog）。 */
 const FOG = 0.00019;
-/** 1 日の長さ（秒）。?hour= で始めの時刻（既定 9 時）、?day= で 1 日の秒数。 */
-const DAY_SECONDS = Number(q.get('day')) || 3600;
+/**
+ * 時刻。勝手には進まない（2026-12-02 利用者の判断: strata は美しい地形を見るもので、生活感の island-maker とは違う。
+ * 時間が進むと影が数秒ごとに描き直されて跳んだ）。T で 1 時間進め、Shift+T で戻す（1 秒ほどかけて動かす）。
+ * ?hour= で始めの時刻（既定 9 時）。?day= を付けたときだけ、その秒数で 1 日が進む（開発用）
+ */
+const DAY_SECONDS = Number(q.get('day')) || 0;
 let hour = q.has('hour') ? Number(q.get('hour')) : 9;
+let hourTarget = hour;
 const weather = new WeatherCycle(seed);
 if (q.get('weather')) {
   weather.manual = true;
   weather.choose(q.get('weather') as WeatherKind);
 }
-const nearMat = nearMaterial();
+// 天気の uniform を全部の材質に配る仕掛け（render/weather.ts）は、材質を作る前に入れる。後から入れると、先に作った近くの地面だけ
+// 霧の陸の地図（uMistLand）が渡らず、空いた 0 番の場所で影の地図とぶつかって描かれなかった（#63）
+installWeatherUniforms();
+const nearMat = nearMaterial(seed);
 const pool = new WorkerPool(Math.max(2, Math.min(8, (navigator.hardwareConcurrency || 4) - 1)));
 /** 遠景の半径（m）。段 1: 256m のタイル、段 2: 1024m のタイル。 */
 const FAR1 = 2600, FAR2 = 10000;
@@ -87,6 +100,8 @@ function makeScene(mode: Mode) {
   const scene = new THREE.Scene();
   // 空のドーム・太陽と環境の光・高さで濃くなる霧（FogExp2）
   const sky = new Sky(scene, MORNING, seed);
+  // スマホは影の地図を小さく（画素は 0.3m に粗くなるが、範囲は同じ）
+  if (shadows) sky.enableShadow(150, matchMedia('(pointer: coarse)').matches ? 1024 : 2048);
   const fog = scene.fog as THREE.FogExp2;
   // 海と湖の水面（island-maker の render/water.ts。海の板と湖の面が同じ材質を共有する: docs/traps.md）
   const water = new Water(scene, sky.sunDirection, 0x86a3b8, 0xffd9a8);
@@ -95,8 +110,8 @@ function makeScene(mode: Mode) {
   const fields = [near];
   if (!split) {
     // 遠景（一覧 A10・G2）: 近くの 3D のチャンクの外を、地表の高さだけの粗い面で
-    const f1 = new ChunkField(pool, { seed, amp, mode: 'far', level: 1, radius: FAR1, inner: nearRadius * 0.7, material: farMaterial(near.coverage), water: coveredWaterMaterial(near.coverage.texture, near.coverage.tileSize), priority: 1 });
-    const f2 = new ChunkField(pool, { seed, amp, mode: 'far', level: 2, radius: FAR2, inner: FAR1 * 0.7, material: farMaterial(f1.coverage), water: coveredWaterMaterial(f1.coverage.texture, f1.coverage.tileSize), priority: 2 });
+    const f1 = new ChunkField(pool, { seed, amp, mode: 'far', level: 1, radius: FAR1, inner: nearRadius * 0.7, material: farMaterial(near.coverage, seed, 3, [FAR1 * 0.72, FAR1]), water: coveredWaterMaterial(near.coverage.texture, near.coverage.tileSize), priority: 1 });
+    const f2 = new ChunkField(pool, { seed, amp, mode: 'far', level: 2, radius: FAR2, inner: FAR1 * 0.7, material: farMaterial(f1.coverage, seed, 12), water: coveredWaterMaterial(f1.coverage.texture, f1.coverage.tileSize), priority: 2 });
     fields.push(f1, f2);
   }
   for (const f of fields) scene.add(f.group);
@@ -304,6 +319,7 @@ addEventListener('keydown', (e) => {
   startAudio();
   if (e.repeat) return;
   if (e.code === 'KeyM') audio?.toggleMute();
+  if (e.code === 'KeyT' && document.activeElement !== seedInput) hourTarget = (Math.round(hourTarget) + (e.shiftKey ? 23 : 1)) % 24;
   if (e.code === 'KeyB') soundscape?.toggleMusic();
 });
 const lastPos = new THREE.Vector3();
@@ -404,6 +420,7 @@ function updateSound(dt: number, now: number): void {
   } else stepTimer = 0;
 }
 
+let shadowWasOff = true;
 function frame(now: number) {
   const dt = Math.min(0.1, (now - last) / 1000);
   worst = Math.max(worst, now - last);
@@ -413,7 +430,12 @@ function frame(now: number) {
   updateLight(dt);
   aboveGround = camera.position.y - topSurface(terrain, camera.position.x, camera.position.z);
   updateSound(dt, now / 1000);
-  hour = (hour + (dt * 24) / DAY_SECONDS) % 24;
+  if (DAY_SECONDS > 0) hourTarget = hour = (hour + (dt * 24) / DAY_SECONDS) % 24;
+  else if (hour !== hourTarget) {
+    // 近い向きへ、1 時間を 0.25 秒で
+    const d = ((hourTarget - hour + 36) % 24) - 12;
+    hour = Math.abs(d) <= dt * 4 ? hourTarget : (hour + Math.sign(d) * dt * 4 + 24) % 24;
+  }
   weather.update(dt, hour);
   if (walkBtn) walkBtn.textContent = controls.walking ? 'FLY' : 'WALK';
   const w = innerWidth, h = innerHeight;
@@ -426,6 +448,17 @@ function frame(now: number) {
     const clear = THREE.MathUtils.smoothstep(camera.position.y, 60, 600);
     s.fog.density = (split ? 2.2 / nearRadius : FOG * THREE.MathUtils.lerp(1, 0.5, clear)) * tm.fog;
     s.sky.update(camera, now / 1000);
+    if (shadows) {
+      // 近くの影は地面から 120〜200m で消し、その上では影の地図を描かない（地図はカメラの周り 150m で、地面まで届かない）。
+      // 強さで消すのは、影の有無を切り替えるとシェーダーを全部作り直すため。
+      // 速さでは消さない: 影の地図は 40m 動くごとにしか描き直さないので、最高速でも 1 秒 6 回（render/sky.ts）
+      const k = 1 - THREE.MathUtils.smoothstep(aboveGround, 120, 200);
+      s.sky.setShadowStrength(k);
+      // 描き直すのは、影の地図を動かした時と、消えていた影が戻る時だけ（render/sky.ts の update）
+      renderer.shadowMap.autoUpdate = false;
+      if (s.sky.takeShadowDirty() || (k > 0 && shadowWasOff)) renderer.shadowMap.needsUpdate = k > 0;
+      shadowWasOff = k <= 0;
+    }
     for (const f of s.fields) f.update(camera.position);
     const f1 = s.fields[1];
     s.forest.update(camera.position, s.fields[0].version, s.fields[0].meshes(), f1 && { version: f1.version, meshes: f1.meshes(), covered: (x, z) => s.fields[0].coverage.has(x, z) }, now);

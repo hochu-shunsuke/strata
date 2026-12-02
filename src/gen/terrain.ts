@@ -438,9 +438,18 @@ export class Terrain {
   }
 
   /** 元の形（だいたいの高さ ＋ 峰の荒さ）だけ。侵食の模様の傾きを測るのに使う。climate() の使い回しの値を書き換える */
-  private readonly latBase = new Map<number, number>();
+  // 傾きの上限の下げる量と塊の最低点は求めるのが重く、まれにしか引かないので、追い出さない Map に持つ
   private readonly latLow = new Map<number, number>();
   private readonly latBlk = new Map<number, number>();
+
+  /**
+   * 格子の値の入れ物（#63 重さ）: 番号 (i, j) を散らした場所に 1 つだけ持つ（ぶつかったら上書き）。Map の数値の鍵より数倍速い。
+   * 値は格子だけで決まるので、入れ物にあってもなくても結果は同じ（決定性に影響しない）
+   */
+  private readonly gridCache = new GridCache();
+  // 元の形は傾きの上限の計算（lowerAt）が広く引くので、追い出さない Map に持つ。直接写像の入れ物にしたら、
+  // 画面側（飛ぶ高さ・音）で追い出しと計算し直しが続き、速く飛ぶと重くなった（#63）
+  private readonly latBase = new Map<number, number>();
 
   /** 格子点 (i, j) の元の形（OFFSET）。climate() の入れ物を書き換えるので、呼ぶ側は値を写してから使う。 */
   private baseAt(i: number, j: number): number {
@@ -452,6 +461,15 @@ export class Terrain {
       v = this.fjord(OFFSET.at(cl), this.tempBase(i * LAT, j * LAT), cl);
       this.latBase.set(key, v);
     }
+    return v;
+  }
+
+  /** 格子点 (i, j) の、傾きの上限まで下げた高さ（baseAt ＋ lowerAt）。shape() が 1 点で 16 回引く */
+  private gridAt(i: number, j: number): number {
+    const c = this.gridCache, k = c.slot(i, j);
+    if (c.i[k] === i && c.j[k] === j && c.ok[k]) return c.v[k];
+    const v = this.baseAt(i, j) + this.lowerAt(i, j);
+    c.put(k, i, j, v);
     return v;
   }
 
@@ -519,7 +537,7 @@ export class Terrain {
       let row = 0;
       for (let a = 0; a < 4; a++) {
         const i = i0 - 1 + a, j = j0 - 1 + b;
-        row += wu[a] * (this.baseAt(i, j) + this.lowerAt(i, j));
+        row += wu[a] * this.gridAt(i, j);
       }
       s += wv[b] * row;
     }
@@ -690,3 +708,29 @@ const ss01 = (a: number, b: number, v: number) => {
   const t = Math.min(1, Math.max(0, (v - a) / (b - a)));
   return t * t * (3 - 2 * t);
 };
+
+/** 格子の値の直接写像の入れ物（既定 2^18 か所）。 */
+class GridCache {
+  readonly i: Int32Array;
+  readonly j: Int32Array;
+  readonly v: Float64Array;
+  readonly ok: Uint8Array;
+  private readonly mask: number;
+  constructor(bits = 18) {
+    const n = 1 << bits;
+    this.i = new Int32Array(n);
+    this.j = new Int32Array(n);
+    this.v = new Float64Array(n);
+    this.ok = new Uint8Array(n);
+    this.mask = n - 1;
+  }
+  slot(i: number, j: number): number {
+    return (Math.imul(i, 73856093) ^ Math.imul(j, 19349663)) & this.mask;
+  }
+  put(k: number, i: number, j: number, v: number): void {
+    this.i[k] = i;
+    this.j[k] = j;
+    this.v[k] = v;
+    this.ok[k] = 1;
+  }
+}
