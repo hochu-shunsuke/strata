@@ -2,6 +2,7 @@ import { type Noised3, Perlin, erodedFbm, fbm2, fbm3, fbm3d } from './noise.ts';
 import { EROSION_DEFAULTS, type ErosionParams, erosion, erosionRidge } from './erosion.ts';
 import { LAKE_CELL, Lakes } from './lake.ts';
 import { hash1, subSeed } from './rng.ts';
+import { Strata } from './strata.ts';
 import { type Climate, spline } from './spline.ts';
 
 /**
@@ -211,6 +212,7 @@ export class Terrain {
   private readonly lakes: Lakes;
   private readonly baseTmp = newColumn();
   readonly seed: number;
+  readonly strata: Strata;
   private readonly cl: Climate = { c: 0, e: 0, w: 0, pv: 0 };
 
   /** 3D ノイズの強さ（比較用に変えられる） */
@@ -222,6 +224,7 @@ export class Terrain {
 
   constructor(seed: number, amp = NOISE_AMP) {
     this.seed = seed;
+    this.strata = new Strata(seed);
     this.amp = amp;
     this.reachUp = amp * 1.05;
     this.reachDown = (amp * 1.05) / 4;
@@ -565,6 +568,9 @@ export class Terrain {
       h += erosion(this.seed ^ 0xe205, x, z, gx, gz, pv0, EROSION_OF(det));
       out.ridge = erosionRidge;
     }
+    // 岩場の段（差別侵食、gen/strata.ts）: 層のある岩の地方の、急な山腹だけ。谷底と緩い所には出さない
+    const ledge = this.strata.sedimentary(x, z) * ss01(0.3, 0.6, out.slope) * ss01(-0.75, -0.5, pv0);
+    if (ledge > 0.01) h += this.strata.offset(this.strata.level(x, h, z), ledge, x, z);
     // 気候に合わせた形の飾り（砂丘・フィヨルド・多島海・氷山、#41）。気温は高さで下げる前のもの
     const tb = fbm2(this.nT, x / 15000, z / 15000, 3) * 1.9 + 0.12;
     const hb = fbm2(this.nH, x / 11000, z / 11000, 3) * 1.7;
