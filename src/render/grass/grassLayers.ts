@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { CONCAVITY_GLSL, concavityUniforms } from '../concavity.ts';
 import { injectIslandLight } from '../trees/islandLight.ts';
 
 /**
@@ -50,6 +51,9 @@ uniform sampler2D uCover;
 uniform sampler2D uAlbedo;
 uniform vec3 uBakeRect;
 vec2 bakeUv(vec2 xz) { return (xz - uBakeRect.xy) / uBakeRect.z; }
+${CONCAVITY_GLSL}
+// 描いている地面の色（凹みの明暗も地面と同じに掛ける: A が明暗の素、gen/grassMap.ts）
+vec3 groundAlbedo(vec2 xz) { vec4 a = texture2D(uAlbedo, bakeUv(xz)); return a.rgb * concavityShade(a.a); }
 // 乱数は sin を使わない（Dave Hoskins の hash）。座標は 2048 格子で折り返して小さく保つ。sin(大きな数) はスマホの GPU で
 // 精度が足りず、葉の向き・傾きが列や輪にそろって規則的に見えた（2026-11-29、Android）。
 float gHash(vec2 c, float s) { vec3 p = fract(vec3(mod(c, 2048.0), s) * vec3(0.1031, 0.1030, 0.0973)); p += dot(p, p.yzx + 33.33); return fract((p.x + p.y) * p.z); }
@@ -228,7 +232,7 @@ const BLADE_A = /* glsl */ `
   // 面の向きは地面の向き（ほぼ真上）にそろえる。葉ごとに向きを変えると明るさがばらばらの点々になった。
   gNrm = vec3(0.0, 1.0, 0.0);
   // 色: 真下の地面の色から。明暗の差は小さく（根元 0.75 → 先 1.1）、乾いた所は先が枯れ草色。
-  vec3 ground = texture2D(uAlbedo, bakeUv(xz)).rgb;
+  vec3 ground = groundAlbedo(xz);
   float v = 0.93 + 0.14 * gHash(cell, 8.0);
   vec3 tipC = mix(ground * 1.1, vec3(0.42, 0.36, 0.17), cov.b * 0.6);
   vGCol = mix(ground * 0.75, tipC, smoothstep(0.0, 1.0, t)) * v;
@@ -310,7 +314,7 @@ const BLADE_B = /* glsl */ `
   // 2026-11-30: 根元は地面と同じ色（uAlbedo は描いている地面の色そのもの、render/grass/islandGrass.ts）。
   // 前は根元を 6 割に暗くし、株ごとの明暗も大きく、明るい地面に暗い葉の棘が浮いて無精髭に見えた（利用者の指摘）。
   // 差は先の方だけ、少し明るく。株ごとのばらつきも小さく。
-  vec3 ground = texture2D(uAlbedo, bakeUv(xz)).rgb * (0.95 + 0.1 * gHash(cid, 25.0));
+  vec3 ground = groundAlbedo(xz) * (0.95 + 0.1 * gHash(cid, 25.0));
   vec3 tipC = mix(ground * vec3(1.07, 1.07, 0.97), vec3(0.42, 0.36, 0.17), cov.b * 0.6);
   vGCol = mix(ground, tipC, t * t);
   vGXZ = xz;
@@ -336,7 +340,7 @@ const CARD_VERTEX = /* glsl */ `
   float base = groundH(xz) - 0.05;
   gPos = vec3(xz.x + dir.x * aSide * W, base + aT * H, xz.y + dir.y * aSide * W);
   gNrm = vec3(0.0, 1.0, 0.0);
-  vec3 ground = texture2D(uAlbedo, bakeUv(xz)).rgb;
+  vec3 ground = groundAlbedo(xz);
   vec3 tipC = mix(ground * 1.12, vec3(0.42, 0.36, 0.17), cov.b * 0.6);
   float ao = mix(mix(0.7, 1.0, aT), 1.0, smoothstep(6.0, 25.0, dist));
   vGCol = mix(ground, tipC, aT) * ao * 1.25;
@@ -356,7 +360,7 @@ const SHELL_VERTEX = /* glsl */ `
   float base = groundH(xz) - 0.03;
   gPos = vec3(xz.x, base + layer * H, xz.y);
   gNrm = vec3(0.0, 1.0, 0.0);
-  vec3 ground = texture2D(uAlbedo, bakeUv(xz)).rgb;
+  vec3 ground = groundAlbedo(xz);
   vGCol = mix(ground * 0.7, mix(ground * 1.12, vec3(0.42, 0.36, 0.17), cov.b * 0.6), layer);
   vGXZ = xz;
   vShell = vec3(layer, cov.r * step(0.001, H), 0.0);
@@ -413,7 +417,7 @@ const BLADE_FLOWER = /* glsl */ `
   vec3 alpC = pick < 0.35 ? vec3(0.3, 0.45, 0.95) : pick < 0.6 ? vec3(0.92, 0.92, 0.9) : pick < 0.8 ? vec3(0.98, 0.82, 0.15) : vec3(0.8, 0.3, 0.6);
   // 色は sRGB で書いたので線形へ。
   vec3 petal = pow(mix(warmC, alpC, cold), vec3(2.2));
-  vec3 stem = texture2D(uAlbedo, bakeUv(xz)).rgb * 0.8;
+  vec3 stem = groundAlbedo(xz) * 0.8;
   vGCol = aPart < 0.5 ? stem : aPart < 1.5 ? vec3(0.89, 0.52, 0.02) : petal * 0.8;
   vGXZ = xz;
   vec3 objectNormal = gNrm;
@@ -447,7 +451,7 @@ function makeLayer(scene: THREE.Scene, src: GrassSource, kind: GrassStyle | 'flo
   const mat = new THREE.MeshLambertMaterial({ side: THREE.DoubleSide, map: kind === 'C' ? grassCardTexture() : null, alphaTest: kind === 'C' ? 0.5 : 0 });
   const vertex = kind === 'A' ? BLADE_A : kind === 'B' ? BLADE_B : kind === 'C' ? CARD_VERTEX : kind === 'D' ? SHELL_VERTEX : BLADE_FLOWER;
   mat.onBeforeCompile = (sh) => {
-    Object.assign(sh.uniforms, uniforms, grassUniforms);
+    Object.assign(sh.uniforms, uniforms, grassUniforms, concavityUniforms);
     sh.vertexShader = sh.vertexShader
       .replace('#include <common>', `#include <common>
         uniform vec2 uOrigin;

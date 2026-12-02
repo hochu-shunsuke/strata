@@ -18,7 +18,7 @@ export interface Reply {
   grass?: { cover: Float32Array; albedo: Float32Array; heights: Float32Array };
   positions: Float32Array;
   normals: Float32Array;
-  /** 地面の層を詰めたもの（gen/worker.ts の packSurface）: 8bit 12 個と小数 2 個ずつ */
+  /** 地面の層を詰めたもの（gen/worker.ts の packSurface）: 8bit 12 個（最後は凹みの明暗）と小数 2 個ずつ */
   surf8: Uint8Array;
   surfF: Float32Array;
   indices: Uint32Array;
@@ -206,6 +206,7 @@ export class ChunkField {
         g.setAttribute('rock', new THREE.InterleavedBufferAttribute(sb, 3, 3, true));
         g.setAttribute('layers', new THREE.InterleavedBufferAttribute(sb, 4, 6, true));
         g.setAttribute('sed', new THREE.InterleavedBufferAttribute(sb, 1, 10, true));
+        g.setAttribute('concavity', new THREE.InterleavedBufferAttribute(sb, 1, 11, true));
         const fb = new THREE.InterleavedBuffer(r.surfF, 2);
         g.setAttribute('strataS', new THREE.InterleavedBufferAttribute(fb, 1, 0));
         g.setAttribute('morph', new THREE.InterleavedBufferAttribute(fb, 1, 1));

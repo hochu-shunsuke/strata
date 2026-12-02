@@ -1,10 +1,11 @@
 import { Biome, type BiomePick } from './biome.ts';
 import { biomeAt, colorAt } from './color.ts';
+import { ConcavityGrid } from './concavity.ts';
 import { type Terrain, newColumn } from './terrain.ts';
 
 /**
  * 草の地図（render/grass/、issue #7）: x0・z0 から step m おき n×n 点の、草の量・背丈・乾き・花（cover RGBA）、
- * 地面の色（albedo RGBA、葉の根元を地面に溶かす）、地面の高さ。裏の糸で作る（地表の高さに 3D の密度を引くので重い）。
+ * 地面の色（albedo RGB、葉の根元を地面に溶かす。A は凹みの明暗の素: 地面と同じ明暗を草にも掛ける）、地面の高さ。裏の糸で作る（地表の高さに 3D の密度を引くので重い）。
  */
 const AMOUNT: Record<Biome, [amount: number, height: number, dry: number, flower: number]> = {
   [Biome.Ocean]: [0, 0, 0, 0],
@@ -48,6 +49,7 @@ export function buildGrassMap(t: Terrain, x0: number, z0: number, n: number, ste
       T[k * 6 + 5] = col.ridge;
     }
   const tmp = new Float32Array(3);
+  const cg = new ConcavityGrid(t, x0, z0, x0 + (n - 1) * step, z0 + (n - 1) * step);
   for (let j = 0; j < n; j++)
     for (let i = 0; i < n; i++) {
       const k = j * n + i, x = x0 + i * step, z = z0 + j * step, y = heights[k];
@@ -64,7 +66,7 @@ export function buildGrassMap(t: Terrain, x0: number, z0: number, n: number, ste
       albedo[k * 4] = tmp[0];
       albedo[k * 4 + 1] = tmp[1];
       albedo[k * 4 + 2] = tmp[2];
-      albedo[k * 4 + 3] = 1;
+      albedo[k * 4 + 3] = cg.at(x, z);
       biomeAt(x, z, clim, pick);
       const [amt, gh, dry, flower] = AMOUNT[pick.a];
       // 岩（急な所）・雪（寒い所）・浜と水の中・湖には生やさない

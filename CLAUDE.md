@@ -5,7 +5,7 @@
 
 ## 構成
 
-- `src/gen/`: 世界を作る（裏の糸で動く。決定性の決まりを守る: docs/traps.md）。`terrain.ts` 地形の式、`chunk.ts` 面を作る、`biome.ts`・`color.ts` バイオームと地面の層、`lake.ts` 湖、`trees.ts` 木の置き方、`grassMap.ts` 草の地図
+- `src/gen/`: 世界を作る（裏の糸で動く。決定性の決まりを守る: docs/traps.md）。`terrain.ts` 地形の式、`chunk.ts` 面を作る、`biome.ts`・`color.ts` バイオームと地面の層、`concavity.ts` 凹みの明暗（16m の格子の曲がり）、`lake.ts` 湖、`trees.ts` 木の置き方、`grassMap.ts` 草の地図
 - `src/render/`: 描く（island-maker から持ってきたものが多い。決定性の外）。空・天気・水・木・草・生き物
 - `src/audio/`: 音（island-maker から。地形への問い合わせは `terrainAdapter.ts`）
 - `src/view/`: チャンクと遠景の並べ方・操作・地面との関係。`src/ui/`: スティック

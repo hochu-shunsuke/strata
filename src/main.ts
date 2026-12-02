@@ -19,10 +19,11 @@ import { REGION_N, REGION_SIZE, Water, coveredWaterMaterial } from './render/wat
 import { type WeatherKind, WeatherCycle } from './render/weatherCycle.ts';
 import { FlyControls } from './view/controls.ts';
 import { installWeatherUniforms } from './render/weather.ts';
+import { concavityUniforms } from './render/concavity.ts';
 
 /**
  * 試作: 近くは 3D の密度、遠くは地表の高さの粗い面（issue #19）。
- * URL: #seed  ?r=近くの半径（m）  ?amp=3D ノイズの強さ  ?at=origin（山の前に出ない）
+ * URL: #seed  ?r=近くの半径（m）  ?amp=3D ノイズの強さ  ?at=origin（山の前に出ない）  ?ao=凹みの明暗の強さ（0 で消す）
  *      比べるとき: ?a=height&b=3d（左右に並べる。遠景なし）
  */
 const q = new URLSearchParams(location.search);
@@ -35,6 +36,8 @@ const nearRadius = Number(q.get('r')) || 640;
 /** 3D ノイズの強さ（?amp=1 / 1.5 / 2）。張り出しの量を比べる用。 */
 const amp = Number(q.get('amp')) || NOISE_AMP;
 const split = modeB !== '';
+/** 凹みの明暗の強さ（#74、render/concavity.ts）。?ao=0 で消す、?ao=2 で曲がりを 2 倍に見る（見比べる用） */
+if (q.has('ao')) concavityUniforms.uAo.value = Math.max(0, Number(q.get('ao')) || 0);
 
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 // 空・霧・光は island-maker と同じ作り（render/sky.ts）。色の仕上げも同じ（ACES）
