@@ -80,11 +80,16 @@ export class Forest {
         this.group.add(m);
         return m;
       };
+      // 本物の木は影を落とし・受ける（#63）。写真の板は影の地図の外なので落とさない
+      const shade = (m: THREE.InstancedMesh) => {
+        m.castShadow = m.receiveShadow = true;
+        return m;
+      };
       const imp: Impostor = bakeImpostor(renderer, sp, parts);
       const farGeo = impostorGeometry();
       const kind: Kind = {
-        bark: mk(bark, barkMaterial(HEIGHT[k]), 4096),
-        leaves: mk(leaves, leafMaterial(leafTexture(sp.leaf, B.leafTex), HEIGHT[k]), 4096),
+        bark: shade(mk(bark, barkMaterial(HEIGHT[k]), 4096)),
+        leaves: shade(mk(leaves, leafMaterial(leafTexture(sp.leaf, B.leafTex), HEIGHT[k]), 4096)),
         far: mk(farGeo, impostorMaterial(imp, s, noCoverage), 40000),
       };
       this.kinds.push(kind);

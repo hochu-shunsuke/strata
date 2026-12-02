@@ -209,6 +209,8 @@ export class ChunkField {
         g.setIndex(new THREE.BufferAttribute(r.indices, 1));
         g.computeBoundingSphere();
         const m = new THREE.Mesh(g, o.material);
+        // 近くのチャンクだけが影を落とし・受ける（影の地図はカメラの周り 150m: Sky.enableShadow）
+        m.castShadow = m.receiveShadow = o.level === 0 && o.mode !== 'far';
         m.position.set(cx * S, 0, cz * S);
         if (r.waterIndices.length) {
           // 湖の水面は地面の子にする（一緒に置き、一緒に捨てる）

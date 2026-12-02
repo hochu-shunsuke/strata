@@ -167,14 +167,22 @@ const COLOR_FRAGMENT = /* glsl */ `
   albedo = mix(albedo, snowCol, snowMask);
   diffuseColor.rgb *= albedo;
 
-  // 法線を曲げる高さの揺らぎ（m）。岩は凹凸を強く、がれは細かく、雪はなめらか
+  // 法線を曲げる高さの揺らぎ（m）。岩は凹凸を強く、がれは細かく、雪はなめらか。
+  // 1 画素に入る地面の幅より細かい凹凸は消す（色はミップマップが均すが、高さの微分は均されず、
+  // 地面を浅い角度で見たときに細かい斜めの縞が出た）
+  // 浅い角度では画素の 2×2 の差から測る傾きが粗く、凹凸がそのまま縞になるので、向きでも弱める
+  float footprint = length(fwidth(vGPos));
+  float graze = smoothstep(0.08, 0.35, abs(dot(gN, normalize(cameraPosition - vGPos))));
+  vec4 hA = nA * graze * (1.0 - smoothstep(1.5, 5.0, footprint));
+  vec4 hB = nB * graze * (1.0 - smoothstep(0.4, 1.2, footprint));
+  vec4 hC = nC * graze * (1.0 - smoothstep(0.1, 0.35, footprint));
   float hardK = max(rockMask * (1.0 - screeMask), 0.0);
   float groundHeight = mix(
-    mix(nB.g * 0.22 + nC.g * 0.08, nA.a * 0.9 + nB.b * 0.45 + nC.b * 0.16, hardK),
-    nA.a * 0.35 + nB.a * 0.1,
+    mix(hB.g * 0.22 + hC.g * 0.08, hA.a * 0.9 + hB.b * 0.45 + hC.b * 0.16, hardK),
+    hA.a * 0.35 + hB.a * 0.1,
     snowMask
   );
-  groundHeight = mix(groundHeight, nC.a * 0.12 + nB.a * 0.1, screeMask * (1.0 - snowMask));
+  groundHeight = mix(groundHeight, hC.a * 0.12 + hB.a * 0.1, screeMask * (1.0 - snowMask));
 `;
 
 export interface GroundOptions {

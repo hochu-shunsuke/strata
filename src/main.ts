@@ -18,6 +18,7 @@ import { MOON_COLOR } from './render/timeOfDay.ts';
 import { REGION_N, REGION_SIZE, Water, coveredWaterMaterial } from './render/water.ts';
 import { type WeatherKind, WeatherCycle } from './render/weatherCycle.ts';
 import { FlyControls } from './view/controls.ts';
+import { installWeatherUniforms } from './render/weather.ts';
 
 /**
  * 試作: 近くは 3D の密度、遠くは地表の高さの粗い面（issue #19）。
@@ -42,6 +43,10 @@ renderer.toneMappingExposure = 1.05;
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 renderer.setSize(innerWidth, innerHeight);
 renderer.setScissorTest(true);
+/** 近くの影（#63）。?off=shadow で切る（比べる・重さを測る用） */
+const shadows = !(q.get('off') ?? '').split(',').includes('shadow');
+renderer.shadowMap.enabled = shadows;
+renderer.shadowMap.type = THREE.PCFShadowMap;
 document.body.prepend(renderer.domElement);
 if (!split) document.getElementById('divider')!.remove();
 
@@ -76,6 +81,9 @@ if (q.get('weather')) {
   weather.manual = true;
   weather.choose(q.get('weather') as WeatherKind);
 }
+// 天気の uniform を全部の材質に配る仕掛け（render/weather.ts）は、材質を作る前に入れる。後から入れると、先に作った近くの地面だけ
+// 霧の陸の地図（uMistLand）が渡らず、空いた 0 番の場所で影の地図とぶつかって描かれなかった（#63）
+installWeatherUniforms();
 const nearMat = nearMaterial(seed);
 const pool = new WorkerPool(Math.max(2, Math.min(8, (navigator.hardwareConcurrency || 4) - 1)));
 /** 遠景の半径（m）。段 1: 256m のタイル、段 2: 1024m のタイル。 */
@@ -87,6 +95,8 @@ function makeScene(mode: Mode) {
   const scene = new THREE.Scene();
   // 空のドーム・太陽と環境の光・高さで濃くなる霧（FogExp2）
   const sky = new Sky(scene, MORNING, seed);
+  // スマホは影の地図を小さく（画素は 0.3m に粗くなるが、範囲は同じ）
+  if (shadows) sky.enableShadow(150, matchMedia('(pointer: coarse)').matches ? 1024 : 2048);
   const fog = scene.fog as THREE.FogExp2;
   // 海と湖の水面（island-maker の render/water.ts。海の板と湖の面が同じ材質を共有する: docs/traps.md）
   const water = new Water(scene, sky.sunDirection, 0x86a3b8, 0xffd9a8);
