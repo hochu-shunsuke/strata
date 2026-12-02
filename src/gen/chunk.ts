@@ -141,6 +141,7 @@ export function buildFar(t: Terrain, level: number, tx: number, tz: number): Chu
       normals[o + 1] = ny;
       normals[o + 2] = nz;
       surfaceAt(t.seed, x0 + lx, y, z0 + lz, ny, clim[k], surface, (o / 3) * SURF);
+      if (level === 1) surface[(o / 3) * SURF + 12] = coarseAt(h, P, p - 1, q - 1) - y;
     }
   const indices = new Uint32Array(FN * FN * 6);
   let n = 0;
@@ -164,6 +165,21 @@ export function buildFar(t: Terrain, level: number, tx: number, tz: number): Chu
   const sp = Array.from(positions), sn = Array.from(normals), sc = Array.from(surface), si = Array.from(indices);
   skirts(sp, sn, sc, si, step * 1.5);
   return { positions: new Float32Array(sp), normals: new Float32Array(sn), surface: new Float32Array(sc), indices: new Uint32Array(si), trees, ...lakeWater(lk, h, FN, step, 0, 0, P, 1) };
+}
+
+/**
+ * 段 1 の点 (p, q)（0..FN）の、一段粗い段 2 の面の高さ（#63 継ぎ目）。段 2 は 64m（段 1 の 4 点）おきの点を、段 1 と同じ切り方の
+ * 三角形でつないだ面。段 1 の外の縁はこの高さへ寄せて描く（render/groundMaterial.ts の morph）。寄せないと、段 2 が段 1 より高い所で
+ * 視線が段 1 の縁の上と段 2 の面の下（細かい段の上なので描かない）の間を抜け、継ぎ目から下の海が細い線に見えた。
+ * h は buildFar の高さ（P 列、点 p の高さは h[(q+1)*P + p+1]）。
+ */
+function coarseAt(h: Float32Array, P: number, p: number, q: number): number {
+  const i = Math.min(3, p >> 2), j = Math.min(3, q >> 2);
+  const u = (p - i * 4) / 4, v = (q - j * 4) / 4;
+  const at = (pi: number, qj: number) => h[(qj + 1) * P + pi + 1];
+  const ha = at(i * 4, j * 4), hb = at(i * 4 + 4, j * 4), hc = at(i * 4, j * 4 + 4), hd = at(i * 4 + 4, j * 4 + 4);
+  // 三角形は (a, c, b) と (b, c, d): 対角線は b–c
+  return u + v <= 1 ? ha + (hb - ha) * u + (hc - ha) * v : hd + (hc - hd) * (1 - u) + (hb - hd) * (1 - v);
 }
 
 // ---------- 高さマップ ----------

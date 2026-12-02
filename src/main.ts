@@ -105,8 +105,8 @@ function makeScene(mode: Mode) {
   const fields = [near];
   if (!split) {
     // 遠景（一覧 A10・G2）: 近くの 3D のチャンクの外を、地表の高さだけの粗い面で
-    const f1 = new ChunkField(pool, { seed, amp, mode: 'far', level: 1, radius: FAR1, inner: nearRadius * 0.7, material: farMaterial(near.coverage, seed), water: coveredWaterMaterial(near.coverage.texture, near.coverage.tileSize), priority: 1 });
-    const f2 = new ChunkField(pool, { seed, amp, mode: 'far', level: 2, radius: FAR2, inner: FAR1 * 0.7, material: farMaterial(f1.coverage, seed), water: coveredWaterMaterial(f1.coverage.texture, f1.coverage.tileSize), priority: 2 });
+    const f1 = new ChunkField(pool, { seed, amp, mode: 'far', level: 1, radius: FAR1, inner: nearRadius * 0.7, material: farMaterial(near.coverage, seed, 3, [FAR1 * 0.72, FAR1]), water: coveredWaterMaterial(near.coverage.texture, near.coverage.tileSize), priority: 1 });
+    const f2 = new ChunkField(pool, { seed, amp, mode: 'far', level: 2, radius: FAR2, inner: FAR1 * 0.7, material: farMaterial(f1.coverage, seed, 12), water: coveredWaterMaterial(f1.coverage.texture, f1.coverage.tileSize), priority: 2 });
     fields.push(f1, f2);
   }
   for (const f of fields) scene.add(f.group);

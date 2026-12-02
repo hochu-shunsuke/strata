@@ -47,6 +47,8 @@ const PARS_VERTEX = /* glsl */ `
   attribute vec3 rock;
   attribute vec4 layers;
   attribute vec2 strata;
+  attribute float morph;
+  uniform vec2 uMorph;
   varying vec3 vRock;
   varying vec4 vLayers;
   varying vec2 vStrata;
@@ -55,6 +57,10 @@ const PARS_VERTEX = /* glsl */ `
 `;
 
 const VERTEX = /* glsl */ `
+  #ifdef MORPH
+  // 遠景の段 1 の外側は、一段粗い段 2 の面へ寄せる（継ぎ目を閉じる: gen/chunk.ts の coarseAt）
+  transformed.y += morph * smoothstep(uMorph.x, uMorph.y, length((modelMatrix * vec4(transformed, 1.0)).xz - cameraPosition.xz));
+  #endif
   vRock = rock;
   vLayers = layers;
   vStrata = strata;
@@ -172,7 +178,11 @@ const COLOR_FRAGMENT = /* glsl */ `
   // 地面を浅い角度で見たときに細かい斜めの縞が出た）
   // 浅い角度では画素の 2×2 の差から測る傾きが粗く、凹凸がそのまま縞になるので、向きでも弱める
   float footprint = length(fwidth(vGPos));
+  // 遠景は凹凸を描かないので、近くのチャンクも 600m（近くの半径 640m の手前）までに消す（境が弧の形に見えた）
   float graze = smoothstep(0.08, 0.35, abs(dot(gN, normalize(cameraPosition - vGPos))));
+  #ifndef FAR
+  graze *= 1.0 - smoothstep(350.0, 600.0, camDist);
+  #endif
   vec4 hA = nA * graze * (1.0 - smoothstep(1.5, 5.0, footprint));
   vec4 hB = nB * graze * (1.0 - smoothstep(0.4, 1.2, footprint));
   vec4 hC = nC * graze * (1.0 - smoothstep(0.1, 0.35, footprint));
@@ -194,6 +204,8 @@ export interface GroundOptions {
   cacheKey: string;
   /** 遠景（細かい模様と凹凸を省く） */
   far?: boolean;
+  /** 一段粗い段の面へ寄せ始める・寄せ終わるカメラからの横の距離（m） */
+  morph?: [number, number];
 }
 
 export function groundMaterial(o: GroundOptions): THREE.MeshLambertMaterial {
@@ -216,6 +228,10 @@ export function groundMaterial(o: GroundOptions): THREE.MeshLambertMaterial {
       // 遠景（数百 m より先）では画素の凹凸は見分けられないので法線を曲げない
       .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\n#ifndef FAR\n  normal = groundBump(-vViewPosition, normal, groundHeight);\n#endif');
     if (o.far) sh.fragmentShader = '#define FAR\n' + sh.fragmentShader;
+    if (o.morph) {
+      sh.uniforms.uMorph = { value: new THREE.Vector2(...o.morph) };
+      sh.vertexShader = '#define MORPH\n' + sh.vertexShader;
+    }
     // 山の影と空の見え方（#40）
     injectIslandLight(sh, 'vGPos.xz');
   };

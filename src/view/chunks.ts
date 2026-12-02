@@ -206,6 +206,7 @@ export class ChunkField {
         g.setAttribute('rock', new THREE.InterleavedBufferAttribute(sb, 3, 3));
         g.setAttribute('layers', new THREE.InterleavedBufferAttribute(sb, 4, 6));
         g.setAttribute('strata', new THREE.InterleavedBufferAttribute(sb, 2, 10));
+        g.setAttribute('morph', new THREE.InterleavedBufferAttribute(sb, 1, 12));
         g.setIndex(new THREE.BufferAttribute(r.indices, 1));
         g.computeBoundingSphere();
         const m = new THREE.Mesh(g, o.material);
@@ -247,14 +248,31 @@ export function nearMaterial(seed: number): THREE.MeshLambertMaterial {
  * 遠景の材質: 一段細かい段のできているタイルの上では描かない（重なってチラつかないように）。
  * 細かい段がまだ無い所は粗い段が見えるので、地面に穴は空かない。
  */
-export function farMaterial(finer: Coverage, seed: number): THREE.MeshLambertMaterial {
-  return groundMaterial({
+export function farMaterial(finer: Coverage, seed: number, margin: number, morph?: [number, number]): THREE.MeshLambertMaterial {
+  const m = groundMaterial({
     seed,
     far: true,
-    cacheKey: `far-${finer.tileSize}`,
-    uniforms: { uCover: { value: finer.texture }, uCoverSize: { value: finer.tileSize } },
-    fragmentPars: 'uniform sampler2D uCover;\nuniform float uCoverSize;',
+    morph,
+    cacheKey: `far-${finer.tileSize}${morph ? '-m' : ''}`,
+    uniforms: { uCover: { value: finer.texture }, uCoverSize: { value: finer.tileSize }, uCoverMargin: { value: margin } },
     // タイル番号を 64 で折り返して地図を引く（番号は小さい値に保つ: スマホの mediump でも崩れないように）
-    fragmentStart: '  vec2 tile = floor(vGPos.xz / uCoverSize);\n  vec2 cuv = (mod(tile, 64.0) + 0.5) / 64.0;\n  if (texture2D(uCover, cuv).r > 0.5) discard;',
+    fragmentPars: `uniform sampler2D uCover;
+uniform float uCoverSize;
+uniform float uCoverMargin;
+bool coveredAt(vec2 xz) {
+  vec2 tile = floor(xz / uCoverSize);
+  return texture2D(uCover, (mod(tile, 64.0) + 0.5) / 64.0).r > 0.5;
+}`,
+    // 細かい段の縁から margin m 内側までは描いておく（深さをわずかに奥へずらして、細かい段が重なれば負ける）。
+    // 縁でちょうど切ると、アンチエイリアスで細かい段が画素の一部しか覆わない縁の画素を、こちらは画素の中心で丸ごと捨てるので、
+    // 残りから奥の海が透けて点線の継ぎ目に見えた
+    fragmentStart: `  if (coveredAt(vGPos.xz)) {
+    vec2 m = vec2(uCoverMargin, -uCoverMargin);
+    if (coveredAt(vGPos.xz + m.xx) && coveredAt(vGPos.xz + m.xy) && coveredAt(vGPos.xz + m.yx) && coveredAt(vGPos.xz + m.yy)) discard;
+  }`,
   });
+  m.polygonOffset = true;
+  m.polygonOffsetFactor = 1;
+  m.polygonOffsetUnits = 4;
+  return m;
 }
