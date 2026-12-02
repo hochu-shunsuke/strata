@@ -416,6 +416,7 @@ function updateSound(dt: number, now: number): void {
 
 const lastCam = new THREE.Vector3();
 let camSpeed = 0;
+let shadowWasOff = true;
 function frame(now: number) {
   const dt = Math.min(0.1, (now - last) / 1000);
   worst = Math.max(worst, now - last);
@@ -449,7 +450,10 @@ function frame(now: number) {
       }
       const k = (1 - THREE.MathUtils.smoothstep(aboveGround, 120, 200)) * (1 - THREE.MathUtils.smoothstep(camSpeed, 20, 60));
       s.sky.setShadowStrength(k);
-      renderer.shadowMap.autoUpdate = k > 0;
+      // 描き直すのは、影の地図を動かした時と、消えていた影が戻る時だけ（render/sky.ts の update）
+      renderer.shadowMap.autoUpdate = false;
+      if (s.sky.takeShadowDirty() || (k > 0 && shadowWasOff)) renderer.shadowMap.needsUpdate = k > 0;
+      shadowWasOff = k <= 0;
     }
     for (const f of s.fields) f.update(camera.position);
     const f1 = s.fields[1];

@@ -593,6 +593,17 @@ export class Sky {
   update(camera: THREE.Camera, elapsed = 0): void {
     this.material.uniforms.uCloudTime.value = elapsed * this.drift;
     this.mesh.position.copy(camera.position);
+    if (this.shadowTexel > 0) {
+      // 影の地図は毎コマ描き直さない（#63 重さ: 本物の木を全部描くので、歩くだけで 1 コマ 3.7ms 重かった）。
+      // 木も太陽もほとんど動かないので、カメラが 40m 動いたか、太陽が 0.2° 動いたか、1 秒たったときだけ中心を動かして描き直す。
+      // 地図は半径 150m なので、40m 動いても前の 110m は地図の中にある
+      const moved = camera.position.distanceToSquared(this.shadowFrom) > 40 * 40;
+      if (!moved && this.sunDirection.dot(this.shadowSun) > 0.999994 && elapsed - this.shadowAt < 1) return;
+      this.shadowFrom.copy(camera.position);
+      this.shadowSun.copy(this.sunDirection);
+      this.shadowAt = elapsed;
+      this.shadowDirty = true;
+    }
     const c = this.lightCenter.copy(camera.position);
     if (this.shadowTexel > 0) {
       // 影の地図の中心を、光から見た面の上で 1 画素の格子に揃える。揃えないと、動くたびに影の縁が画素の中で揺れてちらつく。
@@ -610,6 +621,16 @@ export class Sky {
     this.sunLight.position.copy(c).addScaledVector(this.sunDirection, this.shadowTexel > 0 ? SHADOW_REACH : 500);
   }
   private readonly lightCenter = new THREE.Vector3();
+  private readonly shadowFrom = new THREE.Vector3(1e9, 0, 0);
+  private readonly shadowSun = new THREE.Vector3();
+  private shadowAt = -1e9;
+  private shadowDirty = false;
+  /** 影の地図を描き直す時か（一度読むと戻る）。main.ts が renderer.shadowMap.needsUpdate に渡す */
+  takeShadowDirty(): boolean {
+    const d = this.shadowDirty;
+    this.shadowDirty = false;
+    return d;
+  }
   private readonly lightRight = new THREE.Vector3();
   private readonly lightUp = new THREE.Vector3();
 
