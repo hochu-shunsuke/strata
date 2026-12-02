@@ -73,9 +73,14 @@ if (q.get('at') !== 'origin' && !q.get('cam')) {
 
 /** 霧の濃さ（FogExp2）。10km 先で空に溶け、2km で 1 割ほど霞む。高く飛ぶほど薄く（下の updateFog）。 */
 const FOG = 0.00019;
-/** 1 日の長さ（秒）。?hour= で始めの時刻（既定 9 時）、?day= で 1 日の秒数。 */
-const DAY_SECONDS = Number(q.get('day')) || 3600;
+/**
+ * 時刻。勝手には進まない（2026-12-02 利用者の判断: strata は美しい地形を見るもので、生活感の island-maker とは違う。
+ * 時間が進むと影が数秒ごとに描き直されて跳んだ）。T で 1 時間進め、Shift+T で戻す（1 秒ほどかけて動かす）。
+ * ?hour= で始めの時刻（既定 9 時）。?day= を付けたときだけ、その秒数で 1 日が進む（開発用）
+ */
+const DAY_SECONDS = Number(q.get('day')) || 0;
 let hour = q.has('hour') ? Number(q.get('hour')) : 9;
+let hourTarget = hour;
 const weather = new WeatherCycle(seed);
 if (q.get('weather')) {
   weather.manual = true;
@@ -314,6 +319,7 @@ addEventListener('keydown', (e) => {
   startAudio();
   if (e.repeat) return;
   if (e.code === 'KeyM') audio?.toggleMute();
+  if (e.code === 'KeyT' && document.activeElement !== seedInput) hourTarget = (Math.round(hourTarget) + (e.shiftKey ? 23 : 1)) % 24;
   if (e.code === 'KeyB') soundscape?.toggleMusic();
 });
 const lastPos = new THREE.Vector3();
@@ -426,7 +432,12 @@ function frame(now: number) {
   updateLight(dt);
   aboveGround = camera.position.y - topSurface(terrain, camera.position.x, camera.position.z);
   updateSound(dt, now / 1000);
-  hour = (hour + (dt * 24) / DAY_SECONDS) % 24;
+  if (DAY_SECONDS > 0) hourTarget = hour = (hour + (dt * 24) / DAY_SECONDS) % 24;
+  else if (hour !== hourTarget) {
+    // 近い向きへ、1 時間を 0.25 秒で
+    const d = ((hourTarget - hour + 36) % 24) - 12;
+    hour = Math.abs(d) <= dt * 4 ? hourTarget : (hour + Math.sign(d) * dt * 4 + 24) % 24;
+  }
   weather.update(dt, hour);
   if (walkBtn) walkBtn.textContent = controls.walking ? 'FLY' : 'WALK';
   const w = innerWidth, h = innerHeight;
