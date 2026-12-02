@@ -1,104 +1,174 @@
+/**
+ * This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
+ * If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
+ *
+ * Advanced Terrain Erosion Filter: copyright (c) 2025 Rune Skovbo Johansen
+ * （https://blog.runevision.com/2026/03/fast-and-gorgeous-erosion-filter.html）。
+ * Luke Mitchell の C# 版（https://github.com/lpmitchell/AdvancedTerrainErosion、MPL-2.0）を読んで TypeScript に移したもの。
+ *
+ * strata での変更（issue #57）:
+ * - 決定性のため sin・cos・exp を使わず、四則演算と floor だけの近似（下の fcos・fsin・fexp）。docs/traps.md
+ * - 乱数は strata の hash1
+ * - 座標は m。高さ・傾きも m と m/m。fadeTarget（谷 −1 〜 峰 +1）は呼ぶ側が渡す
+ *
+ * 仕組み: 地面の傾きの向きに沿った縞（Phacelle ノイズ: 4×4 の升目の中心をずらして混ぜた cos/sin の波）を、段ごとに細かくしながら
+ * 前の段の溝の向きを足して重ねる → 枝分かれする沢と尾根。平らな所・前の段の尾根と谷の筋では、高さに応じた目標（fadeTarget）へ寄せる。
+ */
 import { hash1 } from './rng.ts';
 
-/**
- * 侵食の模様（issue #57）。Rune Skovbo Johansen「Fast and Gorgeous Erosion Filter」（2026-03、
- * https://blog.runevision.com/2026/03/fast-and-gorgeous-erosion-filter.html）の考え方を、説明から自分で書いたもの（コードは写していない）。
- *
- * 地面の傾きの向きに沿って走る縞（溝と尾根）を、升目ごとにずらした中心で作って近くの升目どうし混ぜる。
- * 細かい段（オクターブ）では、前の段までの傾きを足した向きに縞を作るので、沢が枝分かれする。
- * 平らな所（傾きが小さい所）と、前の段の尾根・谷の筋の上では、細かい段を弱める（平地に模様を出さない・尾根を鋭く残す）。
- * 点ごとに計算できる（チャンクに分けても継ぎ目が出ない）。
- *
- * 決定性: 縞は三角関数の代わりに、周期の三角波をなめらかにした多項式で作る（sin/cos を使わない: docs/traps.md）。
- */
+const TAU = 6.283185307179586;
 
-/** 周期 1 の「cos らしい」波（t の小数部で、+1 → −1 → +1）と、その傾き（t について）。 */
-function wave(t: number, out: { c: number; s: number }): void {
-  const f = t - Math.floor(t); // 0..1
-  // 0..0.5 で 1 → −1、0.5..1 で −1 → 1 を 3 次でなめらかに
-  const u = f < 0.5 ? f * 2 : (1 - f) * 2; // 0..1..0
-  const k = u * u * (3 - 2 * u);
-  out.c = 1 - 2 * k;
-  // 傾き dc/dt
-  // 傾きは振れ幅 1 にそろえた「sin らしい」値（c と s で円の上の点になるように）
-  out.s = (f < 0.5 ? 1 : -1) * 4 * u * (1 - u);
+/** cos（周期を [-π, π] に戻してから多項式。誤差 1e-6 ほど）。 */
+export function fcos(x: number): number {
+  let t = x / TAU;
+  t -= Math.floor(t + 0.5); // −0.5..0.5
+  const y = t * TAU; // −π..π
+  // cos(y) = 1 − 2 sin²(y/2)
+  const s = fsinPi(y * 0.5);
+  return 1 - 2 * s * s;
+}
+export function fsin(x: number): number {
+  let t = x / TAU;
+  t -= Math.floor(t + 0.5);
+  const y = t * TAU;
+  // sin(y) = 2 sin(y/2) cos(y/2)
+  const h = y * 0.5;
+  const s = fsinPi(h);
+  return 2 * s * Math.sqrt(Math.max(0, 1 - s * s)) * (Math.abs(h) > 1.5707963267948966 ? -1 : 1);
+}
+/** sin(x)、|x| ≤ π/2（テイラー 11 次）。 */
+function fsinPi(x: number): number {
+  const x2 = x * x;
+  return x * (1 + x2 * (-1 / 6 + x2 * (1 / 120 + x2 * (-1 / 5040 + x2 * (1 / 362880 + x2 * (-1 / 39916800))))));
+}
+/** exp(x)、x ≤ 0 想定（(1 + x/1024)^1024 を 10 回 2 乗で）。 */
+function fexp(x: number): number {
+  let y = 1 + x / 1024;
+  if (y <= 0) return 0;
+  for (let i = 0; i < 10; i++) y *= y;
+  return y;
 }
 
-const tmp = { c: 0, s: 0 };
+const clamp01 = (v: number) => (v < 0 ? 0 : v > 1 ? 1 : v);
+const easeOut = (t: number) => {
+  const v = 1 - clamp01(t);
+  return 1 - v * v;
+};
+/** 1 − (1 − t)^pw。pw は整数か 0.5 刻み（pow を使わない） */
+const powInv = (t: number, pw: number) => {
+  const v = 1 - clamp01(t);
+  let r = 1;
+  let k = pw;
+  while (k >= 1) {
+    r *= v;
+    k -= 1;
+  }
+  if (k > 0) r *= Math.sqrt(v);
+  return 1 - r;
+};
+const smoothStart = (t: number, s: number) => (t >= s ? t - 0.5 * s : (0.5 * t * t) / s);
+
+const ph = { c: 0, s: 0, zx: 0, zz: 0 };
+
+/** Phacelle ノイズ: 向き (dx, dz)（単位）に沿う縞。c = cos の波、s = sin の波、(zx, zz) = 縞を横切る向き × 周波数（升目の単位）。 */
+function phacelle(seed: number, px: number, pz: number, dx: number, dz: number, cellScale: number, offset: number, normalization: number): void {
+  const sx = -dz * cellScale * TAU, sz = dx * cellScale * TAU;
+  const off = offset * TAU;
+  const ix = Math.floor(px), iz = Math.floor(pz);
+  const fx = px - ix, fz = pz - iz;
+  let cx = 0, cz = 0, wsum = 0;
+  for (let i = -1; i <= 2; i++)
+    for (let j = -1; j <= 2; j++) {
+      const id = Math.imul(ix + i, 73856093) ^ Math.imul(iz + j, 19349663);
+      const rx = (hash1(seed, id) * 2 - 1) * 0.5, rz = (hash1(seed + 1, id) * 2 - 1) * 0.5;
+      const vx = fx - i - rx, vz = fz - j - rz;
+      const sqd = vx * vx + vz * vz;
+      const w = Math.max(0, fexp(-2 * sqd) - 0.01111);
+      if (w <= 0) continue;
+      wsum += w;
+      const a = vx * sx + vz * sz + off;
+      cx += fcos(a) * w;
+      cz += fsin(a) * w;
+    }
+  const ixp = wsum > 0 ? cx / wsum : 0, izp = wsum > 0 ? cz / wsum : 0;
+  const mag = Math.max(1 - normalization, Math.sqrt(ixp * ixp + izp * izp));
+  ph.c = ixp / mag;
+  ph.s = izp / mag;
+  ph.zx = sx;
+  ph.zz = sz;
+}
 
 export interface ErosionParams {
-  /** 一番大きい段の升目の大きさ（m） */
-  cell: number;
-  /** 段の数 */
-  octaves: number;
-  /** 一番大きい段の深さ（m） */
-  amp: number;
-  /** 細かい段を急な所だけに残す強さ（整数。大きいほど平らな所の細かい模様が消える。pow を使わないため整数） */
+  /** 一番大きい沢の間隔（m） */
+  scale: number;
+  /** 強さ（深さ ＝ 強さ × 間隔） */
+  strength: number;
+  gullyWeight: number;
   detail: number;
-  /** この傾きで模様が出きる（m/m） */
-  fullSlope: number;
-  /** 段ごとの深さの減り方（0.5 で、どの段も同じ傾き。小さいほど細かい段が弱い） */
+  /** [峰の丸め, 谷の丸め, 入力の丸めの倍率, 段ごとの丸めの倍率] */
+  rounding: [number, number, number, number];
+  /** [入力の傾きの効き始め, 段の傾きの効き始め, 尾根の地図, 尾根の地図（段）] */
+  onset: [number, number, number, number];
+  /** [仮の傾きの大きさ, 仮の傾きを混ぜる割合] */
+  assumedSlope: [number, number];
+  cellScale: number;
+  octaves: number;
   gain: number;
-  /** 沢の深さの上限（升目の大きさに対して）。本物の沢は間隔の 1〜2 割の深さ */
-  depthPerCell: number;
+  lacunarity: number;
+  normalization: number;
 }
 
+/** README の例と同じ値（座標の単位だけ m に合わせる: scale と strength は呼ぶ側で） */
+export const EROSION_DEFAULTS: Omit<ErosionParams, 'scale' | 'strength'> = {
+  gullyWeight: 0.5,
+  detail: 1.5,
+  rounding: [0.1, 0, 0.1, 2],
+  onset: [1.25, 1.25, 2.8, 1.5],
+  assumedSlope: [0.7, 1],
+  cellScale: 0.7,
+  octaves: 5,
+  gain: 0.5,
+  lacunarity: 2,
+  normalization: 0.5,
+};
+
 /**
- * (x, z) での侵食の高さの足し分（m）。gx・gz は元の地面の傾き（m/m）。
+ * 高さ h（m）・傾き (gx, gz)（m/m）・高さの目標 fadeTarget（谷 −1 〜 峰 +1）から、侵食の足し分（m）と、
+ * 平均を戻す分（magnitude × −0.65。全体が上がりすぎないように、元の C# 版の TerrainHeightOffset と同じ）を足した値を返す。
  */
-export function erosion(seed: number, x: number, z: number, gx: number, gz: number, p: ErosionParams): number {
-  let h = 0;
-  let sx = gx, sz = gz; // 向きに使う傾き（元の地面 ＋ これまでの段の溝）
-  let mask = 1;
-  let amp = p.amp, cell = p.cell;
+export function erosion(seed: number, x: number, z: number, gx: number, gz: number, fadeTarget: number, p: ErosionParams): number {
+  let strength = p.strength * p.scale;
+  let fade = Math.max(-1, Math.min(1, fadeTarget));
+  let freq = 1 / (p.scale * p.cellScale);
+  const slopeLength = Math.max(Math.sqrt(gx * gx + gz * gz), 1e-10);
+  let magnitude = 0;
+  let roundingMult = 1;
+  const roundingForInput = (p.rounding[1] + (p.rounding[0] - p.rounding[1]) * clamp01(fade + 0.5)) * p.rounding[2];
+  let combiMask = easeOut(smoothStart(slopeLength * p.onset[0], roundingForInput * p.onset[0]));
+  // 溝の向き: 元の傾きと「仮の傾き」を混ぜる
+  let gsx = gx + ((gx / slopeLength) * p.assumedSlope[0] - gx) * p.assumedSlope[1];
+  let gsz = gz + ((gz / slopeLength) * p.assumedSlope[0] - gz) * p.assumedSlope[1];
+  let dh = 0;
   for (let o = 0; o < p.octaves; o++) {
-    const slope = Math.sqrt(sx * sx + sz * sz);
-    // 平らな所は向きが決まらない → 模様を弱める（ease_out）
-    const t = Math.min(1, slope / p.fullSlope);
-    const m = 1 - (1 - t) * (1 - t);
-    let inv1 = 1;
-    for (let k = 0; k < p.detail; k++) inv1 *= 1 - mask;
-    mask = (1 - inv1) * m;
-    if (mask < 0.02) break;
-    // 縞は傾きの向き（d）に沿って走り、横切る向き（n）に並ぶ
-    const inv = slope > 1e-6 ? 1 / slope : 0;
-    const dx = sx * inv, dz = sz * inv;
-    const nx = -dz, nz = dx;
-    const gi = Math.floor(x / cell), gj = Math.floor(z / cell);
-    let C = 0, S = 0, W = 0;
-    for (let dj = -1; dj <= 1; dj++)
-      for (let di = -1; di <= 1; di++) {
-        const id = Math.imul(gi + di, 73856093) ^ Math.imul(gj + dj, 19349663) ^ Math.imul(o + 1, 83492791);
-        const qx = (gi + di + hash1(seed, id)) * cell, qz = (gj + dj + hash1(seed + 1, id)) * cell;
-        const ex = x - qx, ez = z - qz;
-        const d2 = (ex * ex + ez * ez) / (cell * cell);
-        if (d2 >= 2.25) continue;
-        const w0 = 1 - d2 / 2.25;
-        const w = w0 * w0 * w0;
-        // 縞の位置: 中心を通る尾根から、横切る向きに測る（1 升目に縞 1 本）
-        wave((ex * nx + ez * nz) / cell, tmp);
-        C += w * tmp.c;
-        S += w * tmp.s;
-        W += w;
-      }
-    if (W <= 0) break;
-    C /= W;
-    S /= W;
-    // 混ぜると振れ幅が縮むので、長さを 2 倍して 1 で切る（半分より長いものだけ元に戻す）
-    const len = Math.sqrt(C * C + S * S);
-    if (len > 1e-6) {
-      const f = Math.min(1, len * 2) / len;
-      C *= f;
-      S *= f;
-    }
-    const a = Math.min(amp, cell * p.depthPerCell);
-    h += a * C * mask;
-    // 次の段の向き: 溝の傾きを足す（溝はまっすぐに: 傾きは符号だけ使う）
-    const slopeAcross = (a / cell) * (S >= 0 ? 1 : -1) * 2;
-    sx += nx * slopeAcross * mask;
-    sz += nz * slopeAcross * mask;
-    amp *= p.gain;
-    cell *= 0.5;
+    const gl = Math.sqrt(gsx * gsx + gsz * gsz);
+    const ndx = gl > 1e-10 ? gsx / gl : 0, ndz = gl > 1e-10 ? gsz / gl : 0;
+    phacelle(seed + o * 7919, x * freq, z * freq, ndx, ndz, p.cellScale, 0.25, p.normalization);
+    const zx = ph.zx * -freq, zz = ph.zz * -freq;
+    const sloping = Math.abs(ph.s);
+    const sgn = ph.s >= 0 ? 1 : -1;
+    gsx += sgn * zx * strength * p.gullyWeight;
+    gsz += sgn * zz * strength * p.gullyWeight;
+    // 高さだけ使う（傾きの足し分は出さない）
+    const faded = fade + (ph.c * p.gullyWeight - fade) * combiMask;
+    dh += faded * strength;
+    magnitude += strength;
+    fade = faded;
+    const roundingForOctave = (p.rounding[1] + (p.rounding[0] - p.rounding[1]) * clamp01(ph.c + 0.5)) * roundingMult;
+    const newMask = easeOut(smoothStart(sloping * p.onset[1], roundingForOctave * p.onset[1]));
+    combiMask = powInv(combiMask, p.detail) * newMask;
+    strength *= p.gain;
+    freq *= p.lacunarity;
+    roundingMult *= p.rounding[3];
   }
-  return h;
+  return dh - 0.65 * magnitude;
 }
