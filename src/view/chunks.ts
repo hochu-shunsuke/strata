@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import { CHUNK, type Mode, farTileSize } from '../gen/chunk.ts';
+import { SURF } from '../gen/color.ts';
 import type { Job } from '../gen/worker.ts';
-import { injectIslandLight } from '../render/trees/islandLight.ts';
+import { groundMaterial } from '../render/groundMaterial.ts';
 
 /**
  * チャンク・遠景のタイルを近い所から作って並べ、遠くなったら捨てる。生成時間を測る。
@@ -18,7 +19,8 @@ export interface Reply {
   grass?: { cover: Float32Array; albedo: Float32Array; heights: Float32Array };
   positions: Float32Array;
   normals: Float32Array;
-  colors: Float32Array;
+  /** 地面の層（頂点ごとに SURF 個） */
+  surface: Float32Array;
   indices: Uint32Array;
   waterPositions: Float32Array;
   waterIndices: Uint32Array;
@@ -198,7 +200,12 @@ export class ChunkField {
         const g = new THREE.BufferGeometry();
         g.setAttribute('position', new THREE.BufferAttribute(r.positions, 3));
         g.setAttribute('normal', new THREE.BufferAttribute(r.normals, 3));
-        g.setAttribute('color', new THREE.BufferAttribute(r.colors, 3));
+        // 地面の層（gen/color.ts の surfaceAt）: 土台の色・岩の色・量・地層を 1 本の配列から分けて渡す
+        const sb = new THREE.InterleavedBuffer(r.surface, SURF);
+        g.setAttribute('color', new THREE.InterleavedBufferAttribute(sb, 3, 0));
+        g.setAttribute('rock', new THREE.InterleavedBufferAttribute(sb, 3, 3));
+        g.setAttribute('layers', new THREE.InterleavedBufferAttribute(sb, 4, 6));
+        g.setAttribute('strata', new THREE.InterleavedBufferAttribute(sb, 2, 10));
         g.setIndex(new THREE.BufferAttribute(r.indices, 1));
         g.computeBoundingSphere();
         const m = new THREE.Mesh(g, o.material);
@@ -229,42 +236,23 @@ export class ChunkField {
   }
 }
 
-/** 近くの地面の材質: 光の地図（山の影・空の見え方、#40）を差し込む。 */
-export function nearMaterial(): THREE.MeshLambertMaterial {
-  const m = new THREE.MeshLambertMaterial({ vertexColors: true });
-  m.onBeforeCompile = (sh) => {
-    sh.vertexShader = sh.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying vec2 vWorldXZ;')
-      .replace('#include <worldpos_vertex>', '#include <worldpos_vertex>\nvWorldXZ = (modelMatrix * vec4(transformed, 1.0)).xz;');
-    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec2 vWorldXZ;');
-    injectIslandLight(sh, 'vWorldXZ');
-  };
-  m.customProgramCacheKey = () => 'near-ground';
-  return m;
+/** 近くの地面の材質（render/groundMaterial.ts）。 */
+export function nearMaterial(seed: number): THREE.MeshLambertMaterial {
+  return groundMaterial({ seed, cacheKey: 'near' });
 }
 
 /**
  * 遠景の材質: 一段細かい段のできているタイルの上では描かない（重なってチラつかないように）。
- * 細かい段がまだ無い所は粗い段が見えるので、地面に穴は空かない。湖の水面にも同じものを付ける。
+ * 細かい段がまだ無い所は粗い段が見えるので、地面に穴は空かない。
  */
-export function farMaterial(finer: Coverage, base: THREE.MeshLambertMaterial = new THREE.MeshLambertMaterial({ vertexColors: true })): THREE.MeshLambertMaterial {
-  const m = base;
-  m.onBeforeCompile = (sh) => {
-    sh.uniforms.uCover = { value: finer.texture };
-    sh.uniforms.uCoverSize = { value: finer.tileSize };
-    sh.vertexShader = sh.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying vec2 vWorldXZ;')
-      .replace('#include <worldpos_vertex>', '#include <worldpos_vertex>\nvWorldXZ = (modelMatrix * vec4(transformed, 1.0)).xz;');
-    sh.fragmentShader = sh.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying vec2 vWorldXZ;\nuniform sampler2D uCover;\nuniform float uCoverSize;')
-      .replace(
-        'void main() {',
-        // タイル番号を 64 で折り返して地図を引く（番号は小さい値に保つ: スマホの mediump でも崩れないように）
-        'void main() {\n  vec2 tile = floor(vWorldXZ / uCoverSize);\n  vec2 cuv = (mod(tile, 64.0) + 0.5) / 64.0;\n  if (texture2D(uCover, cuv).r > 0.5) discard;',
-      );
-    // 山の影と空の見え方（#40）
-    if (!m.transparent) injectIslandLight(sh, 'vWorldXZ');
-  };
-  m.customProgramCacheKey = () => `far-${finer.tileSize}-${m.transparent ? 'w' : 'g'}`;
-  return m;
+export function farMaterial(finer: Coverage, seed: number): THREE.MeshLambertMaterial {
+  return groundMaterial({
+    seed,
+    far: true,
+    cacheKey: `far-${finer.tileSize}`,
+    uniforms: { uCover: { value: finer.texture }, uCoverSize: { value: finer.tileSize } },
+    fragmentPars: 'uniform sampler2D uCover;\nuniform float uCoverSize;',
+    // タイル番号を 64 で折り返して地図を引く（番号は小さい値に保つ: スマホの mediump でも崩れないように）
+    fragmentStart: '  vec2 tile = floor(vGPos.xz / uCoverSize);\n  vec2 cuv = (mod(tile, 64.0) + 0.5) / 64.0;\n  if (texture2D(uCover, cuv).r > 0.5) discard;',
+  });
 }

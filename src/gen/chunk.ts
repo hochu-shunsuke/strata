@@ -1,4 +1,4 @@
-import { type ClimateAt, colorAt } from './color.ts';
+import { type ClimateAt, SURF, surfaceAt } from './color.ts';
 import type { Noised3 } from './noise.ts';
 import { placeTrees } from './trees.ts';
 import { type Column, type Terrain, newColumn, squeeze } from './terrain.ts';
@@ -19,7 +19,8 @@ export type Mode = 'height' | '3d';
 export interface ChunkMesh {
   positions: Float32Array;
   normals: Float32Array;
-  colors: Float32Array;
+  /** 地面の層（頂点ごとに SURF 個: gen/color.ts の surfaceAt） */
+  surface: Float32Array;
   indices: Uint32Array;
   /** 湖の水面（無ければ空） */
   waterPositions: Float32Array;
@@ -123,7 +124,7 @@ export function buildFar(t: Terrain, level: number, tx: number, tz: number): Chu
   const M = FN + 1;
   const positions = new Float32Array(M * M * 3);
   const normals = new Float32Array(M * M * 3);
-  const colors = new Float32Array(M * M * 3);
+  const surface = new Float32Array(M * M * SURF);
   for (let q = 1; q <= M; q++)
     for (let p = 1; p <= M; p++) {
       const o = ((q - 1) * M + (p - 1)) * 3;
@@ -139,7 +140,7 @@ export function buildFar(t: Terrain, level: number, tx: number, tz: number): Chu
       normals[o] = nx;
       normals[o + 1] = ny;
       normals[o + 2] = nz;
-      colorAt(t.seed, x0 + lx, y, z0 + lz, ny, clim[k], colors, o);
+      surfaceAt(t.seed, x0 + lx, y, z0 + lz, ny, clim[k], surface, (o / 3) * SURF);
     }
   const indices = new Uint32Array(FN * FN * 6);
   let n = 0;
@@ -160,9 +161,9 @@ export function buildFar(t: Terrain, level: number, tx: number, tz: number): Chu
     }, 16);
   }
   // 縁の垂れ幕（一段粗い遠景との割れ目を塞ぐ）
-  const sp = Array.from(positions), sn = Array.from(normals), sc = Array.from(colors), si = Array.from(indices);
+  const sp = Array.from(positions), sn = Array.from(normals), sc = Array.from(surface), si = Array.from(indices);
   skirts(sp, sn, sc, si, step * 1.5);
-  return { positions: new Float32Array(sp), normals: new Float32Array(sn), colors: new Float32Array(sc), indices: new Uint32Array(si), trees, ...lakeWater(lk, h, FN, step, 0, 0, P, 1) };
+  return { positions: new Float32Array(sp), normals: new Float32Array(sn), surface: new Float32Array(sc), indices: new Uint32Array(si), trees, ...lakeWater(lk, h, FN, step, 0, 0, P, 1) };
 }
 
 // ---------- 高さマップ ----------
@@ -189,7 +190,7 @@ function buildHeight(t: Terrain, cx: number, cz: number): ChunkMesh {
   const M = N + 1;
   const positions = new Float32Array(M * M * 3);
   const normals = new Float32Array(M * M * 3);
-  const colors = new Float32Array(M * M * 3);
+  const surface = new Float32Array(M * M * SURF);
   for (let q = 1; q <= M; q++)
     for (let p = 1; p <= M; p++) {
       const o = ((q - 1) * M + (p - 1)) * 3;
@@ -204,7 +205,7 @@ function buildHeight(t: Terrain, cx: number, cz: number): ChunkMesh {
       normals[o] = nx;
       normals[o + 1] = ny;
       normals[o + 2] = nz;
-      colorAt(t.seed, x0 + lx, y, z0 + lz, ny, climateAt(cols, lx, lz, clTmp), colors, o);
+      surfaceAt(t.seed, x0 + lx, y, z0 + lz, ny, climateAt(cols, lx, lz, clTmp), surface, (o / 3) * SURF);
     }
   const indices = new Uint32Array(N * N * 6);
   let n = 0;
@@ -220,7 +221,7 @@ function buildHeight(t: Terrain, cx: number, cz: number): ChunkMesh {
     lk[k] = cols[k].lake;
     hh[k] = hc[k];
   }
-  return { positions, normals, colors, indices, trees: noTrees(), ...lakeWater(lk, hh, 16, CXZ, 0, 0, 19, 1) };
+  return { positions, normals, surface, indices, trees: noTrees(), ...lakeWater(lk, hh, 16, CXZ, 0, 0, 19, 1) };
 }
 
 // ---------- 3D の密度（surface nets） ----------
@@ -294,7 +295,7 @@ function build3d(t: Terrain, cx: number, cz: number): ChunkMesh {
   const pos: number[] = [], nor: number[] = [], colArr: number[] = [];
   const EDGES = [[0, 1], [2, 3], [4, 5], [6, 7], [0, 2], [1, 3], [4, 6], [5, 7], [0, 4], [1, 5], [2, 6], [3, 7]];
   const cd = new Float32Array(8);
-  const tmp = new Float32Array(3);
+  const tmp = new Float32Array(SURF);
 
   for (let k = 0; k < NY - 1; k++)
     for (let j = 0; j <= N + 2; j++)
@@ -344,8 +345,8 @@ function build3d(t: Terrain, cx: number, cz: number): ChunkMesh {
         vid[cid(i, j, k)] = pos.length / 3;
         pos.push(lx, ly, lz);
         nor.push(nx, ny, nz);
-        colorAt(t.seed, x0 + lx, ly, z0 + lz, ny, climateAt(cols, lx, lz, clTmp), tmp, 0);
-        colArr.push(tmp[0], tmp[1], tmp[2]);
+        surfaceAt(t.seed, x0 + lx, ly, z0 + lz, ny, climateAt(cols, lx, lz, clTmp), tmp, 0);
+        for (let c = 0; c < SURF; c++) colArr.push(tmp[c]);
       }
   // 四角形: このチャンクが持つ点（p, q が 2..N+1）から出る辺ごと
   const ind: number[] = [];
@@ -389,7 +390,7 @@ function build3d(t: Terrain, cx: number, cz: number): ChunkMesh {
     ...lakeWater(lk, hh, 16, CXZ, 0, 0, 19, 1),
     positions: new Float32Array(pos),
     normals: new Float32Array(nor),
-    colors: new Float32Array(colArr),
+    surface: new Float32Array(colArr),
     indices: new Uint32Array(ind),
   };
 }
@@ -417,7 +418,8 @@ function skirts(pos: number[], nor: number[], col: number[], ind: number[], dept
       const a2 = pos.length / 3;
       pos.push(pos[a * 3], pos[a * 3 + 1] - depth, pos[a * 3 + 2], pos[b * 3], pos[b * 3 + 1] - depth, pos[b * 3 + 2]);
       nor.push(nor[a * 3], nor[a * 3 + 1], nor[a * 3 + 2], nor[b * 3], nor[b * 3 + 1], nor[b * 3 + 2]);
-      col.push(col[a * 3], col[a * 3 + 1], col[a * 3 + 2], col[b * 3], col[b * 3 + 1], col[b * 3 + 2]);
+      for (let c = 0; c < SURF; c++) col.push(col[a * SURF + c]);
+      for (let c = 0; c < SURF; c++) col.push(col[b * SURF + c]);
       const b2 = a2 + 1;
       ind.push(b, a, a2, b, a2, b2);
     }

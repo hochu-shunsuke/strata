@@ -76,7 +76,7 @@ if (q.get('weather')) {
   weather.manual = true;
   weather.choose(q.get('weather') as WeatherKind);
 }
-const nearMat = nearMaterial();
+const nearMat = nearMaterial(seed);
 const pool = new WorkerPool(Math.max(2, Math.min(8, (navigator.hardwareConcurrency || 4) - 1)));
 /** 遠景の半径（m）。段 1: 256m のタイル、段 2: 1024m のタイル。 */
 const FAR1 = 2600, FAR2 = 10000;
@@ -95,8 +95,8 @@ function makeScene(mode: Mode) {
   const fields = [near];
   if (!split) {
     // 遠景（一覧 A10・G2）: 近くの 3D のチャンクの外を、地表の高さだけの粗い面で
-    const f1 = new ChunkField(pool, { seed, amp, mode: 'far', level: 1, radius: FAR1, inner: nearRadius * 0.7, material: farMaterial(near.coverage), water: coveredWaterMaterial(near.coverage.texture, near.coverage.tileSize), priority: 1 });
-    const f2 = new ChunkField(pool, { seed, amp, mode: 'far', level: 2, radius: FAR2, inner: FAR1 * 0.7, material: farMaterial(f1.coverage), water: coveredWaterMaterial(f1.coverage.texture, f1.coverage.tileSize), priority: 2 });
+    const f1 = new ChunkField(pool, { seed, amp, mode: 'far', level: 1, radius: FAR1, inner: nearRadius * 0.7, material: farMaterial(near.coverage, seed), water: coveredWaterMaterial(near.coverage.texture, near.coverage.tileSize), priority: 1 });
+    const f2 = new ChunkField(pool, { seed, amp, mode: 'far', level: 2, radius: FAR2, inner: FAR1 * 0.7, material: farMaterial(f1.coverage, seed), water: coveredWaterMaterial(f1.coverage.texture, f1.coverage.tileSize), priority: 2 });
     fields.push(f1, f2);
   }
   for (const f of fields) scene.add(f.group);

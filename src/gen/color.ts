@@ -119,40 +119,42 @@ function mixInto(out: RGB, c: RGB, k: number): void {
   out[2] += (c[2] - out[2]) * k;
 }
 
-const acc: RGB = [0, 0, 0];
-const tmpA: RGB = [0, 0, 0];
-const tmpB: RGB = [0, 0, 0];
+/**
+ * 頂点ごとの地面の層（#63）。色と模様は画素ごとにシェーダーで決める（render/groundMaterial.ts）。
+ * 頂点で色を混ぜ切ると、岩と雪の境・地層の帯が 2m（遠景 16m・64m）の格子の階段とぼやけになった。
+ * ここでは「何がどれだけあるか」だけを返し、境目はシェーダーが画素ごとにノイズで揺らしてから切る。
+ *   [0..2] 土台の色（草・土・砂・海底）  [3..5] 岩の色（地方の岩の種類 × 層の硬さ。層ごとの明るさは画素ごと）
+ *   [6] 岩の量  [7] がれの量  [8] 雪の量  [9] メサの帯の量  [10] 堆積岩の度合い  [11] 傾いた地層の面の高さ（m）
+ */
+export const SURF = 12;
+/** 地層 1 枚の厚さ（m）。色の帯の細かさ（形の段は gen/strata.ts の 48m） */
+export const BAND_M = 5.5;
+/** メサの帯 1 本の厚さ（m） */
+export const MESA_M = 2.5;
+export const GRAVEL_RGB = GRAVEL;
+export const SNOW_RGB = SNOW;
 
 /**
- * 岩の色（#57 山の質感）。どれも成り立ちから:
- * - 岩の種類は地方ごと（6km のまだら）: 花崗岩（灰）〜 石灰岩（明るい灰白）〜 片岩（暗い）。乾いた所は赤み（バイオームの岩色）
- * - 地層: 堆積した層は厚さがばらばらで、少し傾いている（地方ごとに数度）。層ごとに明るさが違い、硬い層は明るく張り出す
+ * 帯の表（256 本・RGBA）: rgb はメサの帯の色、a は地層ごとの明るさ（0..1）。シェーダーが画素ごとに引く。
+ * 番号は 256 で折り返す（地層は 1.4km・メサは 640m で一巡。同じ並びが見える距離ではない）。
  */
-const GRANITE = lin(0x86837c);
-const LIMESTONE = lin(0xb0aa9c);
-const SCHIST = lin(0x5b5751);
-function rockColor(seed: number, bi: Biome, x: number, y: number, z: number, n2: number, out: RGB): RGB {
-  const st = strataOf(seed);
-  const b = ROCK[bi];
-  // 層のある岩（石灰岩・砂岩）は明るく、塊の岩（花崗岩）は灰色
-  const sed = st.sedimentary(x, z);
-  const ref = sed > 0.5 ? LIMESTONE : GRANITE;
-  const k1 = Math.abs(sed - 0.5) * 2;
-  out[0] = b[0] + (ref[0] - b[0]) * k1 * 0.6;
-  out[1] = b[1] + (ref[1] - b[1]) * k1 * 0.6;
-  out[2] = b[2] + (ref[2] - b[2]) * k1 * 0.6;
-  const dark = sstep(0.35, 0.6, tint.noise2(x / 4000 - 12.2, z / 4000 + 5.5)) * (1 - sed);
-  if (dark > 0) mixInto(out, SCHIST, dark * 0.7);
-  // 地層: 形の段と同じ面で数える（gen/strata.ts）。硬い層（崖）は明るく、柔らかい層（棚）は暗い。層ごとの色の違いも足す
-  const s = st.level(x, y, z);
-  const L = Math.floor(s / 5.5);
-  const r = mulberry32((seed ^ Math.imul(L, 0x2c1b3c6d)) >>> 0)();
-  const v = (0.86 + r * 0.22 + n2 * 0.06) * (1 + 0.14 * sed * st.hardness(s, x, z));
-  out[0] *= v;
-  out[1] *= v;
-  out[2] *= v;
+export function bandTable(seed: number): Uint8Array {
+  const r = mulberry32(seed ^ 0x5bd1e995);
+  const mesa: RGB[] = [];
+  while (mesa.length < 256) {
+    const c = BAND_COLORS[Math.floor(r() * BAND_COLORS.length)];
+    const run = 1 + Math.floor(r() * r() * 4);
+    for (let i = 0; i < run && mesa.length < 256; i++) mesa.push(c);
+  }
+  const out = new Uint8Array(256 * 4);
+  for (let i = 0; i < 256; i++) {
+    for (let c = 0; c < 3; c++) out[i * 4 + c] = Math.round(Math.min(1, mesa[i][c] * 1.6) * 255);
+    out[i * 4 + 3] = Math.round(mulberry32((seed ^ Math.imul(i, 0x2c1b3c6d)) >>> 0)() * 255);
+  }
   return out;
 }
+/** 帯の表の色は 1.6 倍で詰めてある（暗い線形の色が 8bit で段にならないように）。シェーダーで戻す */
+export const MESA_SCALE = 1 / 1.6;
 
 const strataCache = new Map<number, Strata>();
 function strataOf(seed: number): Strata {
@@ -165,83 +167,98 @@ function strataOf(seed: number): Strata {
 }
 
 /**
- * 1 つのバイオームの地面の層の色（#57 山の質感）。上から:
+ * 岩の色（#57 山の質感）。どれも成り立ちから:
+ * - 岩の種類は地方ごと（6km のまだら）: 花崗岩（灰）〜 石灰岩（明るい灰白）〜 片岩（暗い）。乾いた所は赤み（バイオームの岩色）
+ * - 地層の硬さ: 硬い層（崖）は明るく張り出す（48m の周期なので頂点で足りる）。層ごとの明るさの違いは画素ごと（シェーダー）
+ */
+const GRANITE = lin(0x86837c);
+const LIMESTONE = lin(0xb0aa9c);
+const SCHIST = lin(0x5b5751);
+function rockBase(st: Strata, bi: Biome, x: number, y: number, z: number, sed: number, out: Float32Array, o: number): void {
+  const b = ROCK[bi];
+  // 層のある岩（石灰岩・砂岩）は明るく、塊の岩（花崗岩）は灰色
+  const ref = sed > 0.5 ? LIMESTONE : GRANITE;
+  const k1 = Math.abs(sed - 0.5) * 2 * 0.6;
+  let r = b[0] + (ref[0] - b[0]) * k1, g = b[1] + (ref[1] - b[1]) * k1, bl = b[2] + (ref[2] - b[2]) * k1;
+  const dark = sstep(0.35, 0.6, tint.noise2(x / 4000 - 12.2, z / 4000 + 5.5)) * (1 - sed) * 0.7;
+  r += (SCHIST[0] - r) * dark;
+  g += (SCHIST[1] - g) * dark;
+  bl += (SCHIST[2] - bl) * dark;
+  const v = 1 + 0.14 * sed * st.hardness(st.level(x, y, z), x, z);
+  out[o] = r * v;
+  out[o + 1] = g * v;
+  out[o + 2] = bl * v;
+}
+
+/**
+ * 1 つのバイオームの地面の層（#57 山の質感）。上から:
  * 1. 土が載るか: 急な所（およそ 37° より急）は土が保てず岩が出る。大きな尺度で急な山腹・寒い所の尾根（風で土が飛ぶ）も岩
  * 2. がれ（崖錐）: 岩の出る急な山腹の、沢の底の中くらいの傾き（25〜40°）に、上の岩から落ちた石が溜まる
  * 3. 雪: 寒さ（気温は高さで下がる）× 斜面が保てるか（50° 前後より急だと雪崩で落ちる）。
  *    沢には吹き溜まり・雪崩で溜まり、尾根は風で飛ばされる（沢ほど寒い所と同じに扱う）
+ * out は SURF のうち [0..9]。
  */
-function layered(seed: number, bi: Biome, x: number, y: number, z: number, ny: number, cl: ClimateAt, n1: number, n2: number, out: RGB): void {
+function layered(seed: number, bi: Biome, x: number, y: number, z: number, ny: number, cl: ClimateAt, n1: number, n2: number, out: Float32Array): void {
   const g = GROUND[bi];
-  out[0] = g[0];
-  out[1] = g[1];
-  out[2] = g[2];
   // 草の濃淡（大きなまだら）
   const v = 1 + n1 * 0.14;
-  out[0] *= v;
-  out[1] *= v;
-  out[2] *= v;
+  out[0] = g[0] * v;
+  out[1] = g[1] * v;
+  out[2] = g[2] * v;
+  const st = strataOf(seed);
+  const sed = st.sedimentary(x, z);
+  rockBase(st, bi, x, y, z, sed, out, 3);
   const S = cl.slope, R = cl.ridge;
   // 1. 岩: 土の保てる傾きを、大きな尺度で急な山腹では下げる。寒い尾根は土が薄い
-  const at = ROCK_AT[bi] + n2 * 0.05 + 0.1 * sstep(0.45, 0.85, S);
-  let rockK = 1 - sstep(at - 0.05, at + 0.05, ny);
+  // 境は広め（±0.09）に量として渡し、画素ごとに細かいノイズで切る（render/groundMaterial.ts）。
+  // 狭い境を 23m のノイズでずらしていた頃は、境の近い緩い山腹全体が数十 m の岩と草のまだら（迷彩）になった
+  const at = ROCK_AT[bi] + n2 * 0.02 + 0.1 * sstep(0.45, 0.85, S);
+  let rockK = 1 - sstep(at - 0.09, at + 0.09, ny);
   const alpine = sstep(-0.25, -0.55, cl.t);
   rockK = Math.max(rockK, alpine * sstep(0.25, 0.65, R + n2 * 0.25));
-  if (rockK > 0) {
-    let rc: RGB;
-    if (bi === Biome.Badlands) {
-      const bs = bands(seed);
-      const k = Math.floor((y + n1 * 6) / 2.5);
-      rc = bs[((k % bs.length) + bs.length) % bs.length];
-    } else rc = rockColor(seed, bi, x, y, z, n2, tmpA);
-    mixInto(out, rc, rockK);
-  }
-  // 2. がれ: 急な山腹（大きな尺度）× 沢の底 × 中くらいの傾き。岩の色を明るく砕いた色。
+  out[6] = rockK;
+  out[9] = bi === Biome.Badlands ? 1 : 0;
+  // 2. がれ: 急な山腹（大きな尺度）× 沢の底 × 中くらいの傾き。
   //    層のある岩の段では、柔らかい層の棚に上の崖から落ちた石が溜まる（草の棚が並ぶと棚田に見えた）
-  const st = strataOf(seed);
-  const shelf = st.sedimentary(x, z) * sstep(0.3, 0.6, S) * sstep(0, -0.5, st.hardness(st.level(x, y, z), x, z)) * sstep(0.6, 0.85, ny);
+  const shelf = sed * sstep(0.3, 0.6, S) * sstep(0, -0.5, st.hardness(st.level(x, y, z), x, z)) * sstep(0.6, 0.85, ny);
   const scree = Math.max(sstep(0.4, 0.7, S) * sstep(-0.05, -0.45, R + n2 * 0.15) * sstep(0.68, 0.78, ny) * (1 - sstep(0.93, 0.97, ny)), shelf * (0.6 + 0.3 * n2));
-  if (scree > 0 && bi !== Biome.Badlands) {
-    const rc = rockColor(seed, bi, x, y * 0.3, z, n2, tmpB);
-    tmpB[0] = (rc[0] * 1.08 + GRAVEL[0]) * 0.5;
-    tmpB[1] = (rc[1] * 1.08 + GRAVEL[1]) * 0.5;
-    tmpB[2] = (rc[2] * 1.08 + GRAVEL[2]) * 0.5;
-    mixInto(out, tmpB, scree * (0.55 + 0.45 * alpine));
-  }
-  // 3. 雪
-  // 雪の保てる傾き: 30° くらいまでは積もり、40° を越えると雪崩で落ちて岩が出る（前は 55° まで積もり、35° に抑えた山が真っ白になった）
+  out[7] = bi === Biome.Badlands ? 0 : scree * (0.55 + 0.45 * alpine);
+  // 3. 雪の保てる傾き: 30° くらいまでは積もり、40° を越えると雪崩で落ちて岩が出る
   const cold = sstep(-0.68, -0.95, cl.t + n2 * 0.06 + 0.25 * R);
-  const snowK = cold * sstep(0.75, 0.87, ny + n2 * 0.04);
-  if (snowK > 0) mixInto(out, SNOW, snowK);
+  out[8] = cold * sstep(0.75, 0.87, ny + n2 * 0.04);
 }
 
-export function colorAt(seed: number, x: number, y: number, z: number, ny: number, cl: ClimateAt, out: Float32Array, o: number): void {
+const LA = new Float32Array(10);
+const LB = new Float32Array(10);
+
+/** 点の地面の層（SURF 個）を out[o..] に書く。 */
+export function surfaceAt(seed: number, x: number, y: number, z: number, ny: number, cl: ClimateAt, out: Float32Array, o: number): void {
   const n1 = tint.noise2(x / 140 + (seed & 255), z / 140);
   const n2 = tint.noise2(x / 23, z / 23 + y / 17);
   biomeAt(x, z, cl, pick);
+  const st = strataOf(seed);
+  out[o + 10] = st.sedimentary(x, z);
+  out[o + 11] = st.level(x, y, z);
   // 張り出しの下（天井）: 暗い岩
   if (ny < -0.15) {
-    out[o] = DARK_ROCK[0];
-    out[o + 1] = DARK_ROCK[1];
-    out[o + 2] = DARK_ROCK[2];
+    for (let c = 0; c < 3; c++) out[o + c] = out[o + 3 + c] = DARK_ROCK[c];
+    out[o + 6] = out[o + 7] = out[o + 8] = out[o + 9] = 0;
     return;
   }
-  layered(seed, pick.a, x, y, z, ny, cl, n1, n2, acc);
+  layered(seed, pick.a, x, y, z, ny, cl, n1, n2, LA);
   if (pick.mix > 0.01) {
-    const a0 = acc[0], a1 = acc[1], a2 = acc[2];
-    layered(seed, pick.b, x, y, z, ny, cl, n1, n2, acc);
-    acc[0] = a0 + (acc[0] - a0) * pick.mix;
-    acc[1] = a1 + (acc[1] - a1) * pick.mix;
-    acc[2] = a2 + (acc[2] - a2) * pick.mix;
+    layered(seed, pick.b, x, y, z, ny, cl, n1, n2, LB);
+    for (let c = 0; c < 10; c++) LA[c] += (LB[c] - LA[c]) * pick.mix;
   }
   // 氷山: 海の地方で海面より上に出た所（寒い海）は氷
   if (cl.c < -0.25 && y > 0.3 && cl.t < -0.25) {
-    out[o] = ICE[0] * (0.92 + n2 * 0.08);
-    out[o + 1] = ICE[1] * (0.92 + n2 * 0.08);
-    out[o + 2] = ICE[2];
-    return;
+    LA[0] = ICE[0] * (0.92 + n2 * 0.08);
+    LA[1] = ICE[1] * (0.92 + n2 * 0.08);
+    LA[2] = ICE[2];
+    LA[6] = LA[7] = LA[8] = LA[9] = 0;
   }
-  // 水の中: 浅い所は砂、深い所は泥。寒い海は砂利
+  // 水の中: 浅い所は砂、深い所は泥。寒い海は砂利。上の層（岩・雪）は水の中では薄れる
+  let cover = 0;
   if (y < 0.5) {
     const sea = sstep(0.5, -1.5, y);
     const deep = sstep(-6, -20, y);
@@ -249,7 +266,8 @@ export function colorAt(seed: number, x: number, y: number, z: number, ny: numbe
     tmpA[1] = SAND[1] + (MUD[1] - SAND[1]) * deep;
     tmpA[2] = SAND[2] + (MUD[2] - SAND[2]) * deep;
     if (cl.t < -0.3) mixInto(tmpA, GRAVEL, 0.7);
-    mixInto(acc, tmpA, sea);
+    for (let c = 0; c < 3; c++) LA[c] += (tmpA[c] - LA[c]) * sea;
+    cover = sea;
   }
   // 浜と岩の岸: 海面のすぐ上の平らな所。山がちな海岸（侵食度が低い）は砂利と岩
   const shore = (1 - sstep(1.2, 3.2 + n2 * 1.2, y)) * sstep(-1.5, 0.5, y) * sstep(0.7, 0.85, ny);
@@ -258,9 +276,48 @@ export function colorAt(seed: number, x: number, y: number, z: number, ny: numbe
     tmpA[0] = SAND[0] + (GRAVEL[0] - SAND[0]) * rocky;
     tmpA[1] = SAND[1] + (GRAVEL[1] - SAND[1]) * rocky;
     tmpA[2] = SAND[2] + (GRAVEL[2] - SAND[2]) * rocky;
-    mixInto(acc, tmpA, shore);
+    for (let c = 0; c < 3; c++) LA[c] += (tmpA[c] - LA[c]) * shore;
+    cover = Math.max(cover, shore);
   }
-  out[o] = acc[0];
-  out[o + 1] = acc[1];
-  out[o + 2] = acc[2];
+  for (let c = 6; c < 9; c++) LA[c] *= 1 - cover;
+  for (let c = 0; c < 10; c++) out[o + c] = LA[c];
+}
+
+const tmpA: RGB = [0, 0, 0];
+const one = new Float32Array(SURF);
+
+/**
+ * 点の地面の色（頂点の層をシェーダーと同じ順に重ねた、画素の模様の無い色）。草の地図（gen/grassMap.ts）が使う。
+ */
+export function colorAt(seed: number, x: number, y: number, z: number, ny: number, cl: ClimateAt, out: Float32Array, o: number): void {
+  surfaceAt(seed, x, y, z, ny, cl, one, 0);
+  const rockK = one[6], screeK = one[7], snowK = one[8], mesa = one[9];
+  let r = one[0], g = one[1], b = one[2];
+  if (rockK > 0) {
+    let rr = one[3], rg = one[4], rb = one[5];
+    if (mesa > 0) {
+      const bs = bands(seed);
+      const k = Math.floor(y / MESA_M);
+      const c = bs[((k % bs.length) + bs.length) % bs.length];
+      rr += (c[0] - rr) * mesa;
+      rg += (c[1] - rg) * mesa;
+      rb += (c[2] - rb) * mesa;
+    }
+    r += (rr - r) * rockK;
+    g += (rg - g) * rockK;
+    b += (rb - b) * rockK;
+  }
+  if (screeK > 0) {
+    r += ((one[3] * 1.08 + GRAVEL[0]) * 0.5 - r) * screeK;
+    g += ((one[4] * 1.08 + GRAVEL[1]) * 0.5 - g) * screeK;
+    b += ((one[5] * 1.08 + GRAVEL[2]) * 0.5 - b) * screeK;
+  }
+  if (snowK > 0) {
+    r += (SNOW[0] - r) * snowK;
+    g += (SNOW[1] - g) * snowK;
+    b += (SNOW[2] - b) * snowK;
+  }
+  out[o] = r;
+  out[o + 1] = g;
+  out[o + 2] = b;
 }
