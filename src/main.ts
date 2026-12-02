@@ -420,8 +420,6 @@ function updateSound(dt: number, now: number): void {
   } else stepTimer = 0;
 }
 
-const lastCam = new THREE.Vector3();
-let camSpeed = 0;
 let shadowWasOff = true;
 function frame(now: number) {
   const dt = Math.min(0.1, (now - last) / 1000);
@@ -451,15 +449,10 @@ function frame(now: number) {
     s.fog.density = (split ? 2.2 / nearRadius : FOG * THREE.MathUtils.lerp(1, 0.5, clear)) * tm.fog;
     s.sky.update(camera, now / 1000);
     if (shadows) {
-      // 近くの影は地面から 120〜200m で消し、その上では影の地図を描かない。影の地図は本物の木を毎コマ全部描き直すので、
-      // 森の上を速く飛ぶと 1 コマが倍近くに重くなった（#63）。強さで消すのは、影の有無を切り替えるとシェーダーを全部作り直すため
-      // 速く飛ぶ間（秒速 20〜60m）も消す。速さは 0.5 秒ほどでならす（止まった瞬間に影が点かないように）
-      if (i === 0) {
-        const v = dt > 0 ? camera.position.distanceTo(lastCam) / dt : 0;
-        camSpeed += (v - camSpeed) * Math.min(1, dt * 2);
-        lastCam.copy(camera.position);
-      }
-      const k = (1 - THREE.MathUtils.smoothstep(aboveGround, 120, 200)) * (1 - THREE.MathUtils.smoothstep(camSpeed, 20, 60));
+      // 近くの影は地面から 120〜200m で消し、その上では影の地図を描かない（地図はカメラの周り 150m で、地面まで届かない）。
+      // 強さで消すのは、影の有無を切り替えるとシェーダーを全部作り直すため。
+      // 速さでは消さない: 影の地図は 40m 動くごとにしか描き直さないので、最高速でも 1 秒 6 回（render/sky.ts）
+      const k = 1 - THREE.MathUtils.smoothstep(aboveGround, 120, 200);
       s.sky.setShadowStrength(k);
       // 描き直すのは、影の地図を動かした時と、消えていた影が戻る時だけ（render/sky.ts の update）
       renderer.shadowMap.autoUpdate = false;
