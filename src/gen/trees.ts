@@ -53,12 +53,19 @@ export const TREE_CELL = 8;
 export const TREE_CLIMATE_STEP = 16;
 /**
  * 段ごとに描く木（#65）: 段 0（近くのチャンク）の木のうち、場所だけで決まる順番（far rank）が keep より小さいものだけ。
- * 遠くの段は置き直さず一部を描くので、近づくと間に木が増えるだけで、見えていた木は動かない。数が減る分、少し大きく描く。
+ * 遠くの段は置き直さず一部を描くので、近づくと間に木が増えるだけで、見えていた木は動かない。
+ * 数が減る分、大きく描く（scale ≈ √(1/keep): 葉の面積で近くと同じ混み具合に）。
+ * 1/4 では遠くの森が薄すぎた（利用者、2026-12-02）
  */
 export const TREE_LEVELS = [
   { keep: 1, scale: 1 },
-  { keep: 1 / 4, scale: 1.25 },
+  { keep: 1 / 2, scale: 1.4 },
 ] as const;
+/**
+ * まばらなバイオーム（密度がこれより小さい: 草原・サバンナ・湿地など）は、遠くの段でも間引かない（keep = 1）。
+ * もともと本数が少なく、間引くと遠くで木が無くなったように見える。判定はバイオームの決まりだけ（どの段でも同じ）
+ */
+const FAR_SPARSE = 0.4;
 /** 気候の格子の点 (i, j)（世界の番号: x = i × TREE_CLIMATE_STEP）の値。 */
 export type ClimateLattice = (i: number, j: number) => ClimateAt;
 
@@ -84,7 +91,7 @@ export function placeTrees(t: Terrain, x0: number, z0: number, size: number, lat
       const gx = g0x + i, gz = g0z + j;
       const id = Math.imul(gx, 73856093) ^ Math.imul(gz, 19349663);
       // 遠くの段でも残る順番（位置だけで決まる）。段 0 は keep = 1 なので全部通る
-      if (hash1(seed + 6, id) >= keep) continue;
+      const rank = hash1(seed + 6, id);
       const r0 = hash1(seed, id), r1 = hash1(seed + 1, id), r2 = hash1(seed + 2, id), r3 = hash1(seed + 3, id), r4 = hash1(seed + 4, id);
       const f1 = 0.1 + r1 * 0.8, f2 = 0.1 + r2 * 0.8;
       const x = (gx + f1) * TREE_CELL, z = (gz + f2) * TREE_CELL;
@@ -102,6 +109,7 @@ export function placeTrees(t: Terrain, x0: number, z0: number, size: number, lat
       biomeAt(x, z, cl, pick);
       const rule = RULES[pick.a];
       if (!rule) continue;
+      if (rank >= (rule.density < FAR_SPARSE ? 1 : keep)) continue;
       // 森の中の空き地と、木の多い所（数百 m のまだら）。寒くなるほど減る（森林限界）
       const patch = 0.55 + 0.6 * glade.noise2(x / 260, z / 260);
       const cold = cl.t < -0.5 ? Math.max(0, 1 - (-0.5 - cl.t) / 0.25) : 1;
