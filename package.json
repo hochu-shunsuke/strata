@@ -7,7 +7,7 @@
     "dev": "vite --host",
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
-    "test": "node test/determinism.test.ts && node test/trees.test.ts",
+    "test": "node test/determinism.test.ts && node test/trees.test.ts && node test/concavity.test.ts",
     "ci": "npm run typecheck && npm run build && npm test",
     "deploy": "npm run build && wrangler deploy"
   },

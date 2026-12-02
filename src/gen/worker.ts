@@ -59,7 +59,7 @@ self.onmessage = (e: MessageEvent<Job>) => {
 };
 
 /**
- * 地面の層（SURF 個の小数）を GPU へ送る形に詰める（#63 重さ）。0..1 の 11 個（色・量・堆積岩の度合い）は 8bit に、
+ * 地面の層（SURF 個の小数）を GPU へ送る形に詰める（#63 重さ）。0..1 の 11 個（色・量・堆積岩の度合い）と凹みの明暗は 8bit に、
  * 地層の面の高さと粗い段までの差は小数のまま。小数のまま送ると 1 点 76 バイトになり、速く飛ぶとチャンクを送る量で重くなった。
  * 色は平方根で詰める（暗い色の段が目立たないように。シェーダーで 2 乗して戻す: render/groundMaterial.ts）
  */
@@ -72,6 +72,8 @@ function packSurface(f: Float32Array): { surf8: Uint8Array; surfF: Float32Array 
       const x = Math.min(1, Math.max(0, f[o + c]));
       surf8[v * 12 + c] = Math.round((c < 6 ? Math.sqrt(x) : x) * 255);
     }
+    // 凹みの明暗の素（−1..1）は、0 がちょうど 128 になるよう 1..255 に（平らな所で明るさをずらさない）
+    surf8[v * 12 + 11] = 128 + Math.round(Math.min(1, Math.max(-1, f[o + 13])) * 127);
     surfF[v * 2] = f[o + 11];
     surfF[v * 2 + 1] = f[o + 12];
   }

@@ -1,4 +1,5 @@
 import { type ClimateAt, SURF, surfaceAt } from './color.ts';
+import { CONCAVITY_STEP, ConcavityGrid, concavityOf } from './concavity.ts';
 import type { Noised3 } from './noise.ts';
 import { TREE_CLIMATE_STEP, placeTrees } from './trees.ts';
 import { type Column, type Terrain, newColumn, squeeze } from './terrain.ts';
@@ -59,6 +60,17 @@ function corners(t: Terrain, x0: number, z0: number): Column[] {
   return cols;
 }
 
+/**
+ * 凹みの明暗の格子（gen/concavity.ts）。チャンクの面の頂点（x0-4..x0+68）を覆う 16m の点で測る。
+ * 角の column（x0-4 から 4m おき）と重なる点は、それを使う（16m の点は 4 つおきの角）
+ */
+function concavityGrid(t: Terrain, cols: Column[], x0: number, z0: number): ConcavityGrid {
+  return new ConcavityGrid(t, x0 - 4, z0 - 4, x0 + CHUNK + 4, z0 + CHUNK + 4, (x, z) => {
+    const i = (x - x0 + 4) / CXZ, j = (z - z0 + 4) / CXZ;
+    return i >= 0 && i < 19 && j >= 0 && j < 19 ? cols[j * 19 + i] : undefined;
+  });
+}
+
 /** 角（x0-4 から 4m おき）の column から、チャンク内の点 (lx, lz) の気候を双線形で。バイオームの境を升目に揃えない。 */
 function climateAt(cols: Column[], lx: number, lz: number, out: ClimateAt): ClimateAt {
   const fx = Math.min(17.999, Math.max(0, (lx + 4) / CXZ)), fz = Math.min(17.999, Math.max(0, (lz + 4) / CXZ));
@@ -104,6 +116,8 @@ export const farTileSize = (level: number) => CHUNK * 4 ** level;
  * 升目の幅は、画面の上でだいたい同じ細かさになるよう距離に合わせた（近くの 3D は 2m）。
  */
 const FN = 16;
+// 遠景の段 1 の点は、凹みの明暗の格子の点そのもの（近くのチャンクと同じ値になる前提: gen/concavity.ts）
+if (farTileSize(1) / FN !== CONCAVITY_STEP) throw new Error('遠景の段 1 の点の間隔と、凹みの明暗の格子がずれた');
 export function buildFar(t: Terrain, level: number, tx: number, tz: number): ChunkMesh {
   const size = farTileSize(level);
   const step = size / FN;
@@ -142,6 +156,9 @@ export function buildFar(t: Terrain, level: number, tx: number, tz: number): Chu
       normals[o + 2] = nz;
       surfaceAt(t.seed, x0 + lx, y, z0 + lz, ny, clim[k], surface, (o / 3) * SURF);
       if (level === 1) surface[(o / 3) * SURF + 12] = coarseAt(h, P, p - 1, q - 1) - y;
+      // 凹みの明暗: 段 1 の点は 16m の格子の点そのもので、隣の点の高さも持っている（近くのチャンクと同じ値）。
+      // 段 2 は自分の点（64m 離れた点）で測る（gen/concavity.ts）
+      surface[(o / 3) * SURF + 13] = concavityOf(y, h[k - 1], h[k + 1], h[k - P], h[k + P], step);
     }
   const indices = new Uint32Array(FN * FN * 6);
   let n = 0;
@@ -204,6 +221,7 @@ function buildHeight(t: Terrain, cx: number, cz: number): ChunkMesh {
   const positions = new Float32Array(M * M * 3);
   const normals = new Float32Array(M * M * 3);
   const surface = new Float32Array(M * M * SURF);
+  const cg = concavityGrid(t, cols, x0, z0);
   for (let q = 1; q <= M; q++)
     for (let p = 1; p <= M; p++) {
       const o = ((q - 1) * M + (p - 1)) * 3;
@@ -219,6 +237,7 @@ function buildHeight(t: Terrain, cx: number, cz: number): ChunkMesh {
       normals[o + 1] = ny;
       normals[o + 2] = nz;
       surfaceAt(t.seed, x0 + lx, y, z0 + lz, ny, climateAt(cols, lx, lz, clTmp), surface, (o / 3) * SURF);
+      surface[(o / 3) * SURF + 13] = cg.at(x0 + lx, z0 + lz);
     }
   const indices = new Uint32Array(N * N * 6);
   let n = 0;
@@ -309,6 +328,7 @@ function build3d(t: Terrain, cx: number, cz: number): ChunkMesh {
   const EDGES = [[0, 1], [2, 3], [4, 5], [6, 7], [0, 2], [1, 3], [4, 6], [5, 7], [0, 4], [1, 5], [2, 6], [3, 7]];
   const cd = new Float32Array(8);
   const tmp = new Float32Array(SURF);
+  const cg = concavityGrid(t, cols, x0, z0);
 
   for (let k = 0; k < NY - 1; k++)
     for (let j = 0; j <= N + 2; j++)
@@ -359,6 +379,8 @@ function build3d(t: Terrain, cx: number, cz: number): ChunkMesh {
         pos.push(lx, ly, lz);
         nor.push(nx, ny, nz);
         surfaceAt(t.seed, x0 + lx, ly, z0 + lz, ny, climateAt(cols, lx, lz, clTmp), tmp, 0);
+        // 凹みの明暗は地表（一番上の岩）の曲がり。張り出しの下（天井）には当てない
+        tmp[13] = ny < -0.15 ? 0 : cg.at(x0 + lx, z0 + lz);
         for (let c = 0; c < SURF; c++) colArr.push(tmp[c]);
       }
   // 四角形: このチャンクが持つ点（p, q が 2..N+1）から出る辺ごと

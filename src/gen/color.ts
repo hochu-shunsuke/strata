@@ -126,8 +126,9 @@ function mixInto(out: RGB, c: RGB, k: number): void {
  *   [0..2] 土台の色（草・土・砂・海底）  [3..5] 岩の色（地方の岩の種類 × 層の硬さ。層ごとの明るさは画素ごと）
  *   [6] 岩の量  [7] がれの量  [8] 雪の量  [9] メサの帯の量  [10] 堆積岩の度合い  [11] 傾いた地層の面の高さ（m）
  *   [12] 一段粗い遠景の面までの高さの差（m。遠景の段 1 だけ: gen/chunk.ts の coarseAt。ここでは書かない）
+ *   [13] 凹みの明暗の素（−1 凹み 〜 +1 出っ張り。gen/concavity.ts。決まった格子で測るので gen/chunk.ts が書く。ここでは書かない）
  */
-export const SURF = 13;
+export const SURF = 14;
 /** 地層 1 枚の厚さ（m）。色の帯の細かさ（形の段は gen/strata.ts の 48m） */
 export const BAND_M = 5.5;
 /** メサの帯 1 本の厚さ（m） */

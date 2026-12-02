@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { BAND_M, GRAVEL_RGB, MESA_M, MESA_SCALE, SNOW_RGB, bandTable } from '../gen/color.ts';
+import { CONCAVITY_GLSL, concavityUniforms } from './concavity.ts';
 import { NOISE_CELLS, createNoiseTexture } from './noiseTexture.ts';
 import { injectIslandLight } from './trees/islandLight.ts';
 
@@ -12,6 +13,7 @@ import { injectIslandLight } from './trees/islandLight.ts';
  *   - 地層の帯（5.5m ごとの明るさ）は、地層の面の高さから画素ごとに引く。頂点で引くと 2m の点の上下で帯が跳び、
  *     崖に黒い縦筋とまだらが出た
  *   - 細かい質感: 草のまだら、岩の凹凸、がれの粒、雪のうねり。明るさと法線の両方を揺らす
+ *   - 凹みの明暗（#74）: 16m の格子の曲がりから、凹みを暗く・出っ張りを明るく（render/concavity.ts）。雪の凹みは少し青く沈む
  * ノイズは起動時に作ったテクスチャから 3 方向で引く（triplanar。崖で縦の筋にならない）。
  * 遠くの細かすぎる模様はミップマップが均す。近くと遠景で同じ材質なので、色が揃う。
  * stroll の render/terrainMaterial.ts と同じ考え。表示専用なので決定性の決まりの外。
@@ -49,7 +51,9 @@ const PARS_VERTEX = /* glsl */ `
   attribute float sed;
   attribute float strataS;
   attribute float morph;
+  attribute float concavity;
   uniform vec2 uMorph;
+  varying float vAo;
   varying vec3 vRock;
   varying vec4 vLayers;
   varying vec2 vStrata;
@@ -67,6 +71,9 @@ const VERTEX = /* glsl */ `
   vRock = rock * rock;
   vLayers = layers;
   vStrata = vec2(sed, strataS);
+  // 凹みの明暗の素は 0 が 128 になるよう 1..255 に詰めてある（gen/worker.ts の packSurface）
+  // 明るさへ直すのは画素ごと（近くと遠景で、頂点の間を同じ値でつなぐため。明るさにしてからつなぐと、飽和の曲がりの分ずれる）
+  vAo = (concavity * 255.0 - 128.0) / 127.0;
   vGPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
   vGNormal = normalize(mat3(modelMatrix) * objectNormal);
 `;
@@ -81,6 +88,8 @@ const PARS_FRAGMENT = /* glsl */ `
   uniform vec3 uSnow;
   uniform vec3 uGravel;
   uniform vec4 uMesaMean;
+  ${CONCAVITY_GLSL}
+  varying float vAo;
   varying vec3 vRock;
   varying vec4 vLayers;
   varying vec2 vStrata;
@@ -183,6 +192,9 @@ const COLOR_FRAGMENT = /* glsl */ `
     // 雪: ほぼ白。風に削られた細かいうねり
     albedo = mix(albedo, uSnow * (1.0 + nA.a * 0.05 + nB.a * 0.03), snowMask);
   }
+  // 凹みの明暗。雪の凹みは青い空の光が残るので、赤から沈める（暗くした分の 15%・40% を緑・青に戻す）
+  float aoK = concavityShade(vAo);
+  albedo *= aoK + vec3(0.0, 0.15, 0.4) * (max(0.0, 1.0 - aoK) * snowMask);
   diffuseColor.rgb *= albedo;
 
   // 法線を曲げる高さの揺らぎ（m）。岩は凹凸を強く、がれは細かく、雪はなめらか。300m まで（遠景は描かない）。
@@ -229,6 +241,7 @@ export function groundMaterial(o: GroundOptions): THREE.MeshLambertMaterial {
     sh.uniforms.uSnow = { value: new THREE.Vector3(...SNOW_RGB) };
     sh.uniforms.uGravel = { value: new THREE.Vector3(...GRAVEL_RGB) };
     sh.uniforms.uMesaMean = { value: mesaMean(o.seed) };
+    Object.assign(sh.uniforms, concavityUniforms);
     if (o.uniforms) Object.assign(sh.uniforms, o.uniforms);
     sh.vertexShader = sh.vertexShader
       .replace('#include <common>', `#include <common>\n${PARS_VERTEX}`)
