@@ -1,6 +1,6 @@
 import { type ClimateAt, SURF, surfaceAt } from './color.ts';
 import type { Noised3 } from './noise.ts';
-import { placeTrees } from './trees.ts';
+import { TREE_CLIMATE_STEP, placeTrees } from './trees.ts';
 import { type Column, type Terrain, newColumn, squeeze } from './terrain.ts';
 
 /**
@@ -151,15 +151,12 @@ export function buildFar(t: Terrain, level: number, tx: number, tz: number): Chu
       indices[n++] = a; indices[n++] = c; indices[n++] = b;
       indices[n++] = b; indices[n++] = c; indices[n++] = d;
     }
-  // 遠景の段 1（2.6km まで）にも木（写真の板）を 16m の升目で置く。森が近くのチャンクの縁で円く途切れないように
+  // 遠景の段 1（2.6km まで）にも木（写真の板）。近くのチャンクの木の一部（場所だけで決まる順番の上位）を、同じ位置・種類・高さで（#65）。
+  // 気候の格子（16m）はこの段の点そのもの（x = x0 + (p-1)×16）
   let trees: Float32Array = noTrees();
   if (level === 1) {
-    const near = (lx: number, lz: number) => Math.min(P - 1, Math.max(0, Math.round(lz / step) + 1)) * P + Math.min(P - 1, Math.max(0, Math.round(lx / step) + 1));
-    trees = placeTrees(t, tx, tz, size, (lx, lz) => clim[near(lx, lz)], (lx, lz) => {
-      const k = near(lx, lz);
-      const gx = (h[Math.min(k + 1, h.length - 1)] - h[Math.max(k - 1, 0)]) / (2 * step), gz = (h[Math.min(k + P, h.length - 1)] - h[Math.max(k - P, 0)]) / (2 * step);
-      return Math.sqrt(gx * gx + gz * gz);
-    }, 16);
+    const i0 = x0 / TREE_CLIMATE_STEP - 1, j0 = z0 / TREE_CLIMATE_STEP - 1;
+    trees = placeTrees(t, x0, z0, size, (i, j) => clim[(j - j0) * P + (i - i0)], 1);
   }
   // 縁の垂れ幕（一段粗い遠景との割れ目を塞ぐ）
   const sp = Array.from(positions), sn = Array.from(normals), sc = Array.from(surface), si = Array.from(indices);
@@ -395,11 +392,8 @@ function build3d(t: Terrain, cx: number, cz: number): ChunkMesh {
     lk[k] = cols[k].lake;
     hh[k] = cols[k].h;
   }
-  const cl2: ClimateAt = { t: 0, hum: 0, c: 0, e: 0, slope: 0, ridge: 0 };
-  const trees = placeTrees(t, cx, cz, CHUNK, (lx, lz) => climateAt(cols, lx, lz, cl2), (lx, lz) => {
-    const g = hsAt(cols, lx, lz);
-    return Math.sqrt(g.hx * g.hx + g.hz * g.hz);
-  });
+  // 木: 気候の格子（16m）は角（x0-4 から 4m おき）の 4 つおき（x = 16i は角の番号 (16i - x0 + 4) / 4）
+  const trees = placeTrees(t, x0, z0, CHUNK, (i, j) => cols[((j * TREE_CLIMATE_STEP - z0 + 4) / CXZ) * 19 + (i * TREE_CLIMATE_STEP - x0 + 4) / CXZ]);
   skirts(pos, nor, colArr, ind, SKIRT_NEAR);
   return {
     trees,
