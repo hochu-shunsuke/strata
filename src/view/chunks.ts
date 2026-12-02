@@ -1,6 +1,5 @@
 import * as THREE from 'three';
 import { CHUNK, type Mode, farTileSize } from '../gen/chunk.ts';
-import { SURF } from '../gen/color.ts';
 import type { Job } from '../gen/worker.ts';
 import { groundMaterial } from '../render/groundMaterial.ts';
 
@@ -19,8 +18,9 @@ export interface Reply {
   grass?: { cover: Float32Array; albedo: Float32Array; heights: Float32Array };
   positions: Float32Array;
   normals: Float32Array;
-  /** 地面の層（頂点ごとに SURF 個） */
-  surface: Float32Array;
+  /** 地面の層を詰めたもの（gen/worker.ts の packSurface）: 8bit 12 個と小数 2 個ずつ */
+  surf8: Uint8Array;
+  surfF: Float32Array;
   indices: Uint32Array;
   waterPositions: Float32Array;
   waterIndices: Uint32Array;
@@ -200,18 +200,21 @@ export class ChunkField {
         const g = new THREE.BufferGeometry();
         g.setAttribute('position', new THREE.BufferAttribute(r.positions, 3));
         g.setAttribute('normal', new THREE.BufferAttribute(r.normals, 3));
-        // 地面の層（gen/color.ts の surfaceAt）: 土台の色・岩の色・量・地層を 1 本の配列から分けて渡す
-        const sb = new THREE.InterleavedBuffer(r.surface, SURF);
-        g.setAttribute('color', new THREE.InterleavedBufferAttribute(sb, 3, 0));
-        g.setAttribute('rock', new THREE.InterleavedBufferAttribute(sb, 3, 3));
-        g.setAttribute('layers', new THREE.InterleavedBufferAttribute(sb, 4, 6));
-        g.setAttribute('strata', new THREE.InterleavedBufferAttribute(sb, 2, 10));
-        g.setAttribute('morph', new THREE.InterleavedBufferAttribute(sb, 1, 12));
+        // 地面の層（gen/color.ts の surfaceAt を gen/worker.ts の packSurface で詰めたもの）: 色・量・地層を分けて渡す
+        const sb = new THREE.InterleavedBuffer(r.surf8, 12);
+        g.setAttribute('color', new THREE.InterleavedBufferAttribute(sb, 3, 0, true));
+        g.setAttribute('rock', new THREE.InterleavedBufferAttribute(sb, 3, 3, true));
+        g.setAttribute('layers', new THREE.InterleavedBufferAttribute(sb, 4, 6, true));
+        g.setAttribute('sed', new THREE.InterleavedBufferAttribute(sb, 1, 10, true));
+        const fb = new THREE.InterleavedBuffer(r.surfF, 2);
+        g.setAttribute('strataS', new THREE.InterleavedBufferAttribute(fb, 1, 0));
+        g.setAttribute('morph', new THREE.InterleavedBufferAttribute(fb, 1, 1));
         g.setIndex(new THREE.BufferAttribute(r.indices, 1));
         g.computeBoundingSphere();
         const m = new THREE.Mesh(g, o.material);
-        // 近くのチャンクだけが影を落とし・受ける（影の地図はカメラの周り 150m: Sky.enableShadow）
-        m.castShadow = m.receiveShadow = o.level === 0 && o.mode !== 'far';
+        // 近くのチャンクは木の影を受けるだけで、自分では落とさない（影の地図はカメラの周り 150m: Sky.enableShadow）。
+        // 地形の影は焼き込みの光の地図（24m）が受け持つ。地形も落とすと影の地図を描くのが重かった（#63）
+        m.receiveShadow = o.level === 0 && o.mode !== 'far';
         m.position.set(cx * S, 0, cz * S);
         if (r.waterIndices.length) {
           // 湖の水面は地面の子にする（一緒に置き、一緒に捨てる）
@@ -252,6 +255,8 @@ export function farMaterial(finer: Coverage, seed: number, margin: number, morph
   const m = groundMaterial({
     seed,
     far: true,
+    // 細かい段が遠景の段 1（256m のタイル）なら、自分は段 2（2.6km より先）
+    topOnly: finer.tileSize > CHUNK,
     morph,
     cacheKey: `far-${finer.tileSize}${morph ? '-m' : ''}`,
     uniforms: { uCover: { value: finer.texture }, uCoverSize: { value: finer.tileSize }, uCoverMargin: { value: margin } },

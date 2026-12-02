@@ -414,6 +414,8 @@ function updateSound(dt: number, now: number): void {
   } else stepTimer = 0;
 }
 
+const lastCam = new THREE.Vector3();
+let camSpeed = 0;
 function frame(now: number) {
   const dt = Math.min(0.1, (now - last) / 1000);
   worst = Math.max(worst, now - last);
@@ -436,6 +438,19 @@ function frame(now: number) {
     const clear = THREE.MathUtils.smoothstep(camera.position.y, 60, 600);
     s.fog.density = (split ? 2.2 / nearRadius : FOG * THREE.MathUtils.lerp(1, 0.5, clear)) * tm.fog;
     s.sky.update(camera, now / 1000);
+    if (shadows) {
+      // 近くの影は地面から 120〜200m で消し、その上では影の地図を描かない。影の地図は本物の木を毎コマ全部描き直すので、
+      // 森の上を速く飛ぶと 1 コマが倍近くに重くなった（#63）。強さで消すのは、影の有無を切り替えるとシェーダーを全部作り直すため
+      // 速く飛ぶ間（秒速 20〜60m）も消す。速さは 0.5 秒ほどでならす（止まった瞬間に影が点かないように）
+      if (i === 0) {
+        const v = dt > 0 ? camera.position.distanceTo(lastCam) / dt : 0;
+        camSpeed += (v - camSpeed) * Math.min(1, dt * 2);
+        lastCam.copy(camera.position);
+      }
+      const k = (1 - THREE.MathUtils.smoothstep(aboveGround, 120, 200)) * (1 - THREE.MathUtils.smoothstep(camSpeed, 20, 60));
+      s.sky.setShadowStrength(k);
+      renderer.shadowMap.autoUpdate = k > 0;
+    }
     for (const f of s.fields) f.update(camera.position);
     const f1 = s.fields[1];
     s.forest.update(camera.position, s.fields[0].version, s.fields[0].meshes(), f1 && { version: f1.version, meshes: f1.meshes(), covered: (x, z) => s.fields[0].coverage.has(x, z) }, now);

@@ -46,7 +46,8 @@ function mesaMean(seed: number): THREE.Vector4 {
 const PARS_VERTEX = /* glsl */ `
   attribute vec3 rock;
   attribute vec4 layers;
-  attribute vec2 strata;
+  attribute float sed;
+  attribute float strataS;
   attribute float morph;
   uniform vec2 uMorph;
   varying vec3 vRock;
@@ -61,9 +62,11 @@ const VERTEX = /* glsl */ `
   // 遠景の段 1 の外側は、一段粗い段 2 の面へ寄せる（継ぎ目を閉じる: gen/chunk.ts の coarseAt）
   transformed.y += morph * smoothstep(uMorph.x, uMorph.y, length((modelMatrix * vec4(transformed, 1.0)).xz - cameraPosition.xz));
   #endif
-  vRock = rock;
+  // 色は平方根で 8bit に詰めてある（gen/worker.ts の packSurface）
+  vColor.rgb *= vColor.rgb;
+  vRock = rock * rock;
   vLayers = layers;
-  vStrata = strata;
+  vStrata = vec2(sed, strataS);
   vGPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
   vGNormal = normalize(mat3(modelMatrix) * objectNormal);
 `;
@@ -84,23 +87,21 @@ const PARS_FRAGMENT = /* glsl */ `
   varying vec3 vGPos;
   varying vec3 vGNormal;
 
-  // 1 マス cell（m）の大きさで 4 つの独立なノイズ（中心 0）を、面の向きに合わせて 3 方向から引いて混ぜる（triplanar）。
-  vec4 groundNoise(vec3 pos, vec3 w, float cell, mat2 turn) {
-    float s = 1.0 / (cell * NOISE_CELLS);
-    vec3 p = pos * s;
-    // 重みのほとんど無い向きは引かない（緩い地面は真上だけ。画素の多くはここ）
-    vec4 v = w.y > 0.02 ? texture2D(uNoise, turn * p.xz) * w.y : vec4(0.0);
-    if (w.z > 0.02) v += texture2D(uNoise, turn * p.xy + 0.37) * w.z;
-    if (w.x > 0.02) v += texture2D(uNoise, turn * p.zy + 0.71) * w.x;
-    return v / max(w.x * step(0.02, w.x) + w.y * step(0.02, w.y) + w.z * step(0.02, w.z), 1e-3) - 0.5;
+  // 1 マス cell（m）の大きさで 4 つの独立なノイズ（中心 0）を、真上と、横の向きのうち面に近い方の 2 方向から引いて混ぜる（biplanar）。
+  // 真上からだけ貼ると崖で縦の筋になる。3 方向（triplanar）は重かった（#63: スマホで重い）。
+  // side.x: 横の向きの重み（緩い地面では 0 で引かない）、side.y: 1 なら xy の面、0 なら zy の面
+  vec4 groundNoise(vec3 pos, vec2 side, float cell, mat2 turn) {
+    vec3 p = pos * (1.0 / (cell * NOISE_CELLS));
+    vec4 v = side.x < 1.0 ? texture2D(uNoise, turn * p.xz) : vec4(0.5);
+    if (side.x > 0.0) v = mix(v, texture2D(uNoise, turn * (side.y > 0.5 ? p.xy : p.zy) + 0.37), side.x);
+    return v - 0.5;
   }
   // 境目を揺らしてから切る。量が 0 や 1 の所は揺らさない
   float groundCut(float amount, float wobble, float soft) {
     return smoothstep(0.5 - soft, 0.5 + soft, amount + wobble * 4.0 * amount * (1.0 - amount));
   }
   // 帯の表を番号 idx（1 本 = 1）で引く。境は 1 画素の幅だけ滑らかにし、帯が 1 画素より細くなる遠くでは平均の値へ寄せる
-  vec4 bandAt(float idx, vec4 mean) {
-    float w = fwidth(idx);
+  vec4 bandAt(float idx, float w, vec4 mean) {
     float i = floor(idx), f = idx - i;
     vec4 a = texture2D(uBands, vec2((mod(i, 256.0) + 0.5) / 256.0, 0.5));
     vec4 b = texture2D(uBands, vec2((mod(i + 1.0, 256.0) + 0.5) / 256.0, 0.5));
@@ -123,76 +124,85 @@ const PARS_FRAGMENT = /* glsl */ `
 const COLOR_FRAGMENT = /* glsl */ `
   vec3 gN = normalize(vGNormal);
   float up = gN.y;
-  vec3 tw = pow(abs(gN), vec3(4.0));
-  tw /= tw.x + tw.y + tw.z;
-  // 3 つの大きさで 4 つずつ。大きさの比を整数にせず、向きも回して繰り返しを揃えない
+  #ifdef TOP_ONLY
+  // 遠景の 2 段目（2.6km より先）: 横からは引かない（崖の縦の筋が見分けられる距離ではない）
+  vec2 tw = vec2(0.0);
+  #else
+  vec2 tw = vec2(smoothstep(0.82, 0.55, abs(up)), abs(gN.z) > abs(gN.x) ? 1.0 : 0.0);
+  #endif
+  float camDist = length(vGPos - cameraPosition);
+  // 3 つの大きさで 4 つずつ。大きさの比を整数にせず、向きも回して繰り返しを揃えない。
+  // 見分けられない距離の模様は引かない（#63 重さ: 速く飛ぶと画素の多くが遠景）: 5.3m は 1.6km まで、1.45m は 300m まで
   vec4 nA = groundNoise(vGPos, tw, 21.0, mat2(1.0, 0.0, 0.0, 1.0));
-  vec4 nB = groundNoise(vGPos, tw, 5.3, mat2(0.8, -0.6, 0.6, 0.8));
-  // 細かい模様（1.45m）は 600m より先ではミップマップで均されて消えるので引かない（遠景は全部）
+  vec4 nB = camDist < 1600.0 ? groundNoise(vGPos, tw, 5.3, mat2(0.8, -0.6, 0.6, 0.8)) * (1.0 - smoothstep(1200.0, 1600.0, camDist)) : vec4(0.0);
   #ifdef FAR
   vec4 nC = vec4(0.0);
   #else
-  float camDist = length(vGPos - cameraPosition);
-  vec4 nC = camDist < 600.0 ? groundNoise(vGPos, tw, 1.45, mat2(0.28, 0.96, -0.96, 0.28)) * (1.0 - smoothstep(400.0, 600.0, camDist)) : vec4(0.0);
+  vec4 nC = camDist < 300.0 ? groundNoise(vGPos, tw, 1.45, mat2(0.28, 0.96, -0.96, 0.28)) * (1.0 - smoothstep(200.0, 300.0, camDist)) : vec4(0.0);
   #endif
   // 境目の揺らぎ: 数十 m のまとまりと、数 m の細かいぎざぎざ
   float wobble = nA.r * 0.55 + nB.r * 0.35 + nC.r * 0.18;
 
-  // 岩: 頂点の量に、画素の急さを少し足す（かなり急な所だけ）
-  // 岩の境は数十 m の揺らぎを弱く: 量が 0.5 の前後で広く続く緩い山腹が、大きなまだら（迷彩の模様）になった。
-  // 岩は傾きと尾根に従って出るもので、境のぎざぎざは数 m の大きさ
-  float rockMask = groundCut(clamp(vLayers.x + smoothstep(0.6, 0.42, up) * 0.3, 0.0, 1.0), nA.r * 0.2 + nB.r * 0.4 + nC.r * 0.25, 0.16);
-  float screeMask = groundCut(vLayers.y, wobble * 0.8 + nC.g * 0.35, 0.2);
-  // 雪: 量に加えて、画素の向きでも急な所は落とす（崖の筋に雪が残らない）
-  float snowMask = groundCut(vLayers.z * smoothstep(0.45, 0.65, up), wobble * 0.8 - 0.03, 0.08);
+  // 微分は分かれ道の外で取る（分かれ道の中では、隣の画素が通らないと値が決まらない）
+  float strataIdx = (vStrata.y + nB.b * 1.5 + nC.b * 0.4) / BAND_M;
+  float strataW = fwidth(strataIdx);
+  #ifndef FAR
+  float footprint = length(fwidth(vGPos));
+  #endif
 
   // 土台（草・土・砂）: 1〜30m のまだら。明るい所は少し黄みへ
   float grain = nA.g * 0.5 + nB.g * 0.35 + nC.g * 0.3;
-  vec3 ground = vColor.rgb * (1.0 + grain * 0.35);
-  ground *= vec3(1.0 + nA.g * 0.1, 1.0 + nA.g * 0.04, 1.0 - nA.g * 0.08);
+  vec3 albedo = vColor.rgb * (1.0 + grain * 0.35);
+  albedo *= vec3(1.0 + nA.g * 0.1, 1.0 + nA.g * 0.04, 1.0 - nA.g * 0.08);
 
-  // 岩: 地層ごとの明るさ（画素ごと。層の面を少し揺らして、定規で引いた線にしない）。塊の岩（花崗岩）は層が薄い
-  // 岩もがれも無い画素（草・雪）では帯を引かない
-  float layerB = rockMask + screeMask > 0.0 ? bandAt((vStrata.y + nB.b * 1.5 + nC.b * 0.4) / BAND_M, vec4(0.5)).a : 0.5;
-  // 岩の反射率は 0.2〜0.35（花崗岩・石灰岩）。頂点の色（草に合わせて 3 割暗くしてある）では雪の横で黒く沈んだ
-  vec3 rockCol = 1.3 * vRock * mix(1.0, 0.86 + layerB * 0.24, 0.35 + 0.65 * vStrata.x);
-  // 割れ目と凹凸: 大きなまだら・数 m の塊・細かいざらつき
-  rockCol *= 1.0 + nA.a * 0.2 + nB.b * 0.16 + nC.b * 0.12;
-  // メサの帯（色の帯を画素ごとに）
-  if (vLayers.w > 0.001 && rockMask + screeMask > 0.0) {
-    vec3 mesa = bandAt((vGPos.y + nA.g * 6.0) / MESA_M, uMesaMean).rgb * MESA_SCALE;
-    rockCol = mix(rockCol, mesa * (1.0 + nC.b * 0.12), vLayers.w);
+  float rockMask = 0.0, screeMask = 0.0, snowMask = 0.0;
+  // 岩・がれ・雪の無い緩い地面（画素の多く: 草地・森）は、ここを飛ばす（#63 重さ。量が 0.01 未満なら切った結果も 0 なので色は同じ）
+  if (vLayers.x > 0.01 || vLayers.y > 0.01 || vLayers.z > 0.01 || up < 0.62) {
+    // 岩: 頂点の量に、画素の急さを少し足す（かなり急な所だけ）。
+    // 岩の境は数十 m の揺らぎを弱く: 量が 0.5 の前後で広く続く緩い山腹が、大きなまだら（迷彩の模様）になった
+    rockMask = groundCut(clamp(vLayers.x + smoothstep(0.6, 0.42, up) * 0.3, 0.0, 1.0), nA.r * 0.2 + nB.r * 0.4 + nC.r * 0.25, 0.16);
+    screeMask = groundCut(vLayers.y, wobble * 0.8 + nC.g * 0.35, 0.2);
+    // 雪: 量に加えて、画素の向きでも急な所は落とす（崖の筋に雪が残らない）
+    snowMask = groundCut(vLayers.z * smoothstep(0.45, 0.65, up), wobble * 0.8 - 0.03, 0.08);
+    if (rockMask + screeMask > 0.0) {
+      // 岩: 地層ごとの明るさ（画素ごと。層の面を少し揺らして、定規で引いた線にしない）。塊の岩（花崗岩）は層が薄い。
+      // 岩の反射率は 0.2〜0.35（花崗岩・石灰岩）。頂点の色（草に合わせて 3 割暗くしてある）では雪の横で黒く沈んだ
+      float layerB = bandAt(strataIdx, strataW, vec4(0.5)).a;
+      vec3 rockCol = 1.3 * vRock * mix(1.0, 0.86 + layerB * 0.24, 0.35 + 0.65 * vStrata.x);
+      // 割れ目と凹凸: 大きなまだら・数 m の塊・細かいざらつき
+      rockCol *= 1.0 + nA.a * 0.2 + nB.b * 0.16 + nC.b * 0.12;
+      // メサの帯（色の帯を画素ごとに。帯の幅は地層と同じ高さの変わり方から）
+      if (vLayers.w > 0.001) {
+        vec3 mesa = bandAt((vGPos.y + nA.g * 6.0) / MESA_M, strataW * BAND_M / MESA_M, uMesaMean).rgb * MESA_SCALE;
+        rockCol = mix(rockCol, mesa * (1.0 + nC.b * 0.12), vLayers.w);
+      }
+      albedo = mix(albedo, rockCol, rockMask);
+      // がれ: 岩を明るく砕いた色。細かい粒
+      albedo = mix(albedo, (rockCol * 1.08 + uGravel) * 0.5 * (1.0 + nC.a * 0.3 + nB.a * 0.12), screeMask);
+    }
+    // 雪: ほぼ白。風に削られた細かいうねり
+    albedo = mix(albedo, uSnow * (1.0 + nA.a * 0.05 + nB.a * 0.03), snowMask);
   }
-  // がれ: 岩を明るく砕いた色。細かい粒
-  vec3 screeCol = (rockCol * 1.08 + uGravel) * 0.5 * (1.0 + nC.a * 0.3 + nB.a * 0.12);
-  // 雪: ほぼ白。風に削られた細かいうねり
-  vec3 snowCol = uSnow * (1.0 + nA.a * 0.05 + nB.a * 0.03);
-
-  vec3 albedo = mix(ground, rockCol, rockMask);
-  albedo = mix(albedo, screeCol, screeMask);
-  albedo = mix(albedo, snowCol, snowMask);
   diffuseColor.rgb *= albedo;
 
-  // 法線を曲げる高さの揺らぎ（m）。岩は凹凸を強く、がれは細かく、雪はなめらか。
-  // 1 画素に入る地面の幅より細かい凹凸は消す（色はミップマップが均すが、高さの微分は均されず、
-  // 地面を浅い角度で見たときに細かい斜めの縞が出た）
-  // 浅い角度では画素の 2×2 の差から測る傾きが粗く、凹凸がそのまま縞になるので、向きでも弱める
-  float footprint = length(fwidth(vGPos));
-  // 遠景は凹凸を描かないので、近くのチャンクも 600m（近くの半径 640m の手前）までに消す（境が弧の形に見えた）
-  float graze = smoothstep(0.08, 0.35, abs(dot(gN, normalize(cameraPosition - vGPos))));
+  // 法線を曲げる高さの揺らぎ（m）。岩は凹凸を強く、がれは細かく、雪はなめらか。300m まで（遠景は描かない）。
+  // 1 画素に入る地面の幅より細かい凹凸と、浅い角度の凹凸は消す（色はミップマップが均すが高さの微分は均されず、
+  // 浅い角度で細かい斜めの縞が出た）
+  float groundHeight = 0.0;
   #ifndef FAR
-  graze *= 1.0 - smoothstep(350.0, 600.0, camDist);
+  if (camDist < 300.0) {
+    float graze = smoothstep(0.08, 0.35, abs(dot(gN, normalize(cameraPosition - vGPos)))) * (1.0 - smoothstep(200.0, 300.0, camDist));
+    vec4 hB = nB * graze * (1.0 - smoothstep(0.4, 1.2, footprint));
+    vec4 hC = nC * graze * (1.0 - smoothstep(0.1, 0.35, footprint));
+    float hardK = max(rockMask * (1.0 - screeMask), 0.0);
+    groundHeight = mix(
+      mix(hB.g * 0.22 + hC.g * 0.08, hB.b * 0.55 + hC.b * 0.16, hardK),
+      hB.a * 0.15,
+      snowMask
+    );
+    groundHeight = mix(groundHeight, hC.a * 0.12 + hB.a * 0.1, screeMask * (1.0 - snowMask));
+  }
   #endif
-  vec4 hA = nA * graze * (1.0 - smoothstep(1.5, 5.0, footprint));
-  vec4 hB = nB * graze * (1.0 - smoothstep(0.4, 1.2, footprint));
-  vec4 hC = nC * graze * (1.0 - smoothstep(0.1, 0.35, footprint));
-  float hardK = max(rockMask * (1.0 - screeMask), 0.0);
-  float groundHeight = mix(
-    mix(hB.g * 0.22 + hC.g * 0.08, hA.a * 0.9 + hB.b * 0.45 + hC.b * 0.16, hardK),
-    hA.a * 0.35 + hB.a * 0.1,
-    snowMask
-  );
-  groundHeight = mix(groundHeight, hC.a * 0.12 + hB.a * 0.1, screeMask * (1.0 - snowMask));
 `;
 
 export interface GroundOptions {
@@ -204,6 +214,8 @@ export interface GroundOptions {
   cacheKey: string;
   /** 遠景（細かい模様と凹凸を省く） */
   far?: boolean;
+  /** 模様を真上からだけ引く（遠景の 2 段目） */
+  topOnly?: boolean;
   /** 一段粗い段の面へ寄せ始める・寄せ終わるカメラからの横の距離（m） */
   morph?: [number, number];
 }
@@ -228,6 +240,7 @@ export function groundMaterial(o: GroundOptions): THREE.MeshLambertMaterial {
       // 遠景（数百 m より先）では画素の凹凸は見分けられないので法線を曲げない
       .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\n#ifndef FAR\n  normal = groundBump(-vViewPosition, normal, groundHeight);\n#endif');
     if (o.far) sh.fragmentShader = '#define FAR\n' + sh.fragmentShader;
+    if (o.topOnly) sh.fragmentShader = '#define TOP_ONLY\n' + sh.fragmentShader;
     if (o.morph) {
       sh.uniforms.uMorph = { value: new THREE.Vector2(...o.morph) };
       sh.vertexShader = '#define MORPH\n' + sh.vertexShader;

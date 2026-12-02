@@ -446,16 +446,21 @@ export class Terrain {
    * 格子の値の入れ物（#63 重さ）: 番号 (i, j) を散らした場所に 1 つだけ持つ（ぶつかったら上書き）。Map の数値の鍵より数倍速い。
    * 値は格子だけで決まるので、入れ物にあってもなくても結果は同じ（決定性に影響しない）
    */
-  private readonly baseCache = new GridCache();
   private readonly gridCache = new GridCache();
+  // 元の形は傾きの上限の計算（lowerAt）が広く引くので、追い出さない Map に持つ。直接写像の入れ物にしたら、
+  // 画面側（飛ぶ高さ・音）で追い出しと計算し直しが続き、速く飛ぶと重くなった（#63）
+  private readonly latBase = new Map<number, number>();
 
   /** 格子点 (i, j) の元の形（OFFSET）。climate() の入れ物を書き換えるので、呼ぶ側は値を写してから使う。 */
   private baseAt(i: number, j: number): number {
-    const c = this.baseCache, k = c.slot(i, j);
-    if (c.i[k] === i && c.j[k] === j && c.ok[k]) return c.v[k];
-    const cl = this.climate(i * LAT, j * LAT);
-    const v = this.fjord(OFFSET.at(cl), this.tempBase(i * LAT, j * LAT), cl);
-    c.put(k, i, j, v);
+    const key = i * 4194304 + j;
+    let v = this.latBase.get(key);
+    if (v === undefined) {
+      if (this.latBase.size > 600000) this.latBase.clear();
+      const cl = this.climate(i * LAT, j * LAT);
+      v = this.fjord(OFFSET.at(cl), this.tempBase(i * LAT, j * LAT), cl);
+      this.latBase.set(key, v);
+    }
     return v;
   }
 

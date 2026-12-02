@@ -415,7 +415,9 @@ function fadeShadowEdge(): void {
   const cut = src.indexOf('float getPointShadow');
   const head = cut < 0 ? src : src.slice(0, cut), tail = cut < 0 ? '' : src.slice(cut);
   if (!head.includes(from)) return;
-  THREE.ShaderChunk.shadowmap_pars_fragment = head.split(from).join(
+  // 強さが 0（高く飛んでいる間）なら影の地図を引かずに抜ける（引くと葉の重なりの多い木で重かった）
+  const head2 = head.split('float shadow = 1.0;').join('float shadow = 1.0;\n\t\t\tif ( shadowIntensity <= 0.0 ) return 1.0;');
+  THREE.ShaderChunk.shadowmap_pars_fragment = head2.split(from).join(
     'vec2 shadowEdge = min( shadowCoord.xy, 1.0 - shadowCoord.xy );\n\t\t\treturn mix( 1.0, shadow, shadowIntensity * smoothstep( 0.0, 0.15, min( shadowEdge.x, shadowEdge.y ) ) );',
   ) + tail;
 }
@@ -580,6 +582,11 @@ export class Sky {
     this.shadowTexel = (2 * radius) / size;
     l.shadow.normalBias = this.shadowTexel * 3;
     l.shadow.bias = -0.0002;
+  }
+
+  /** 近くの影の強さ（0..1）。0 のときは影の地図を描かなくてよい（main.ts が shadowMap.autoUpdate を切る） */
+  setShadowStrength(k: number): void {
+    this.sunLight.shadow.intensity = k;
   }
 
   /** 空ドームと日光をカメラに追従させ、雲を流す。 */
